@@ -131,6 +131,27 @@ no standard library, and it dies in `init_fs_encoding` before it can
 shell always names the interpreter it wants by full path, so an inherited
 `PYTHONHOME` is never the right prefix for it.
 
+An AppImage build is not finished when `cargo tauri build` returns — it has to
+be repacked:
+
+```bash
+python scripts/repack_appimage.py    # after --bundles appimage
+```
+
+linuxdeploy bundles every library the shell and GTK pull in, minus the AppImage
+project's excludelist. That list covers libc, libGL and libEGL — the libraries
+the *host* must own — but not libwayland, so the AppDir ends up carrying the
+build machine's copy, and `AppRun` puts the AppDir first on `LD_LIBRARY_PATH`
+for every process inside. On a distribution newer than the builder, the host's
+Mesa then cannot load its EGL vendor against that older wayland
+(`wl_fixes_interface` and friends are missing), `eglInitialize` has no vendor to
+return, and WebKit gives up with "Could not create default EGL display:
+EGL_BAD_PARAMETER. Aborting...". The result is the worst kind of failure: the
+shell runs, the tray works, the backend answers on its port, and the window
+stays blank. The first released AppImages did this on Fedora 44. Mesa loads a
+*newer* wayland without complaint, so the fix is to ship none of it and let the
+host's copy resolve.
+
 `cargo tauri build` bundles whatever is in `desktop/src-tauri/python/`. To make a
 self-contained installer locally, populate it first:
 

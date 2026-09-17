@@ -80,6 +80,15 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo tauri build --bundles ${{ matrix.bundles }}
 
+      - name: Repack the AppImage without the host's Wayland libraries
+        if: runner.os == 'Linux'
+        # linuxdeploy bundles this runner's libwayland, AppRun puts the AppDir
+        # first on LD_LIBRARY_PATH, and on a distribution newer than the runner
+        # the host's Mesa then fails to load its EGL vendor against it: the
+        # window opens and never draws. Fedora 44 saw exactly that. The
+        # script says the rest.
+        run: python scripts/repack_appimage.py
+
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ runner.os }}
