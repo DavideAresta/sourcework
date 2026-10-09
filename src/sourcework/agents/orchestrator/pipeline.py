@@ -129,14 +129,22 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
         if notify is not None:
             await notify(message)
 
-    def relay(agent: str):  # noqa: ANN202
+    def relay(agent: str, *, label: str | None = None):  # noqa: ANN202
         """Forward a specialist's own progress into this run's stream.
 
         Without it the analyst's nine-minute call is a single line saying
         "Normalising requirements" followed by silence, which is
         indistinguishable from a hung run - and the agents were already
         emitting the detail, it just had nowhere to go.
+
+        ``label`` is what a reader calls this piece of work when that is not
+        the agent: an ingested file. Progress lines are tagged with it, and
+        narration carries it as the lane, while the agent stays the mesh agent
+        that did the work. Narration once carried only the file name, which
+        names no node, so the architecture view lit nothing for the whole of
+        ingest - and could not have told vision from transcript if it had.
         """
+        tag = label or agent
 
         async def _relay(message: str) -> None:
             narration = stream.decode(message)
@@ -155,11 +163,11 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
                             str(narration.get("kind") or "text"),
                             str(narration.get("text") or ""),
                             agent=agent,
-                            lane=narration.get("lane") or None,
+                            lane=label or narration.get("lane") or None,
                         )
                     )
                 return
-            await say(f"[{agent}] {message}")
+            await say(f"[{tag}] {message}")
 
         return _relay
 
@@ -575,7 +583,7 @@ async def _ingest(
         async with semaphore:
             try:
                 data = await pool.call(
-                    agent, skill_id, payload, on_progress=relay(label)
+                    agent, skill_id, payload, on_progress=relay(agent, label=label)
                 )
             except RemoteAgentError as exc:
                 log.failures.append(f"{label}: {exc.detail}")

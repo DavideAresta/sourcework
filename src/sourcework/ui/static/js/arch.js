@@ -6,7 +6,7 @@
 // actually spends its minutes.
 //
 // So: the topology as a diagram, the health on top of it, and — while a run is
-// going — the agent currently working, glowing, with the edges into it moving.
+// going — the agents currently working, glowing, with the edges into them moving.
 //
 // The topology is hardcoded, deliberately. It is not configuration: it is
 // `orchestrator/pipeline.py`'s sequence, and the day that changes is a day
@@ -211,7 +211,6 @@ const collapse = document.getElementById('arch-collapse');
 
 let selected = null;
 let mesh = null;
-let glowing = null;
 
 function defaultPanel() {
   mount(clear(panel),
@@ -298,41 +297,83 @@ function agentFor(message) {
   return null;
 }
 
-function setGlow(id) {
-  if (id === glowing) return;
-  if (glowing) {
-    document.getElementById(`arch-${glowing}`)?.classList.remove('glow');
-    document.querySelectorAll('.arch-edge.flow').forEach((p) => p.classList.remove('flow'));
+// Who is working comes from two places, and a node is lit while either says so.
+//
+// The *stage* is the phase the orchestrator's own lines name. It holds until
+// the next one, because the analyst can go minutes between lines and must not
+// go dark meanwhile.
+//
+// The *talking* agents are the ones narrating right now. During ingest that is
+// ingestion, vision and transcript at once; a single lit node could only
+// flicker between them every 0.6s. Each stays lit while it keeps talking and
+// goes dark TALK_MS after it stops - a status line has no "finished" to wait
+// for, but narration arrives continuously for as long as a model is working.
+const TALK_MS = 3000;
+let stage = null;
+const talking = new Map();   // node id -> when it was last heard
+
+function paintGlow() {
+  const now = Date.now();
+  for (const [id, at] of talking) if (now - at > TALK_MS) talking.delete(id);
+  const lit = new Set(talking.keys());
+  if (stage) lit.add(stage);
+  for (const node of NODES) {
+    document.getElementById(`arch-${node.id}`)?.classList.toggle('glow', lit.has(node.id));
   }
-  glowing = id;
-  if (!id) return;
-  document.getElementById(`arch-${id}`)?.classList.add('glow');
-  // Every edge that touches the working agent, so the diagram shows where the
+  // Every edge that touches a working agent, so the diagram shows where the
   // data is moving rather than only where it stopped.
   for (const edge of EDGES) {
-    if (edge.from !== id && edge.to !== id) continue;
-    document.getElementById(`edge-${edge.from}--${edge.to}`)?.classList.add('flow');
+    document.getElementById(`edge-${edge.from}--${edge.to}`)
+      ?.classList.toggle('flow', lit.has(edge.from) || lit.has(edge.to));
   }
 }
+
+function setStage(id) {
+  stage = id;
+  paintGlow();
+}
+
+function heard(id) {
+  // Only a node that exists. An unknown name - a file a run ingested, before
+  // narration said which agent read it - used to become the one "glowing"
+  // id, and since no node carries it, the whole diagram went dark.
+  if (!byId(id)) return;
+  talking.set(id, Date.now());
+  paintGlow();
+}
+
+function goDark() {
+  stage = null;
+  talking.clear();
+  paintGlow();
+}
+
+// How often an idle page asks whether a run has started. The page used to ask
+// once, on load: opened before a run, it stayed dark through all of it.
+const IDLE_POLL_MS = 5000;
 
 async function followLiveRun() {
   let runs = [];
   try {
     runs = await api.listRuns();
   } catch {
-    return;   // the diagram is worth having with no history at all
+    runs = [];   // the diagram is worth having with no history at all
   }
   const active = runs.find((r) => r.status === 'running' || r.status === 'queued');
-  if (!active) { setGlow(null); return; }
+  if (!active) {
+    goDark();
+    setTimeout(followLiveRun, IDLE_POLL_MS);
+    return;
+  }
 
   panel.dataset.run = active.id;
   await api.streamRun(active.id, (event) => {
-    if (event.kind === 'stream') { setGlow(event.agent ? meshName(event.agent) : glowing); return; }
+    if (event.kind === 'stream') { if (event.agent) heard(meshName(event.agent)); return; }
     const id = agentFor(event.message);
-    if (id) setGlow(id);
-    if (event.kind === 'done' || event.kind === 'error') setGlow(null);
+    if (id) setStage(id);
+    if (event.kind === 'done' || event.kind === 'error') goDark();
   });
-  setGlow(null);
+  goDark();
   followLiveRun();   // a finished run is followed by whatever runs next
 }
 
@@ -383,6 +424,9 @@ function boot() {
 
   followLiveRun();
   setInterval(refreshMesh, 30_000);
+  // An agent that stopped talking sends nothing to say so; this is what lets
+  // it go dark.
+  setInterval(paintGlow, 1000);
 }
 
 // Collapsing hides the panel and gives its 380px to the diagram; remembered,

@@ -1317,16 +1317,16 @@ def test_a_lane_with_nobody_watching_costs_nothing():
         assert stream.current_sink() is None
 
 
-async def test_the_orchestrator_relay_keeps_the_lane_it_restamps_the_agent_on():
-    """The relay re-encodes every narration with the agent's pipeline name.
-    Rebuilt without the lane, the slices merged back into one stream between
-    the analyst and the browser, however carefully the analyst kept them apart."""
+async def _relayed_run() -> list[str]:
+    """Everything the orchestrator tells its caller during a run in which the
+    ingestion agent and the analyst each narrate, and ingestion also reports."""
     from sourcework import stream
     from sourcework.agents.orchestrator import pipeline
     from sourcework.models import (
         Evidence,
         ExtractionResult,
         Modality,
+        PRDDocument,
         RequirementSet,
         SourceDocument,
     )
@@ -1340,6 +1340,8 @@ async def test_the_orchestrator_relay_keeps_the_lane_it_restamps_the_agent_on():
 
         async def call(self, agent, skill, payload, on_progress=None):  # noqa: ANN001, ANN202
             if skill == "extract_document":
+                await on_progress("Parsing N")
+                await on_progress(stream.encode("text", "reading", agent="extract_document"))
                 source = SourceDocument(id="s", uri="inline:n", title="N", modality=Modality.FREETEXT)
                 return ExtractionResult(source=source, evidence=[Evidence(
                     id="e", source_id="s", modality=Modality.FREETEXT, text="t", locator="n",
@@ -1349,8 +1351,6 @@ async def test_the_orchestrator_relay_keeps_the_lane_it_restamps_the_agent_on():
                     "reasoning", "weighing", agent="analyse_requirements", lane="slice 2/3"
                 ))
                 return RequirementSet().model_dump(mode="json")
-            from sourcework.models import PRDDocument
-
             return {"prd": PRDDocument(title="T").model_dump(mode="json"),
                     "markdown": "# T", "confluence_storage": "<p>T</p>"}
 
@@ -1363,11 +1363,33 @@ async def test_the_orchestrator_relay_keeps_the_lane_it_restamps_the_agent_on():
         title="T", inputs=[InputRef(uri="inline:n", text="t", title="N")], review_rounds=0
     )
     await pipeline.run(request, Pool(), notify=notify)
+    return told
 
+
+async def test_the_orchestrator_relay_keeps_the_lane_it_restamps_the_agent_on():
+    """The relay re-encodes every narration with the agent's pipeline name.
+    Rebuilt without the lane, the slices merged back into one stream between
+    the analyst and the browser, however carefully the analyst kept them apart."""
+    from sourcework import stream
+
+    narrated = [n for n in map(stream.decode, await _relayed_run()) if n]
+
+    assert {"kind": "reasoning", "text": "weighing", "agent": "analyst", "lane": "slice 2/3"} in narrated
+
+
+async def test_ingest_narration_names_the_agent_and_lanes_the_file():
+    """Ingest narration used to carry only the file name. That names no node,
+    so the architecture view lit nothing for the whole of ingest - the first
+    minute of every run - and could not have told vision from transcript if it
+    had. The agent is the node to light; the file is the panel's lane."""
+    from sourcework import stream
+
+    told = await _relayed_run()
     narrated = [n for n in map(stream.decode, told) if n]
-    assert narrated == [
-        {"kind": "reasoning", "text": "weighing", "agent": "analyst", "lane": "slice 2/3"}
-    ]
+
+    assert {"kind": "text", "text": "reading", "agent": "ingestion", "lane": "N"} in narrated
+    # Progress lines stay tagged with what the reader calls the work.
+    assert "[N] Parsing N" in told
 
 
 async def test_narration_reaches_subscribers_without_being_stored(tmp_path: Path):

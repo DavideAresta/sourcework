@@ -645,9 +645,12 @@ What it adds is what a browser needs and a protocol does not:
 - **The mesh, drawn** (`/architecture`). Eight agents and the pipeline between
   them as inline SVG: hand-placed, because this topology is `pipeline.py`'s
   sequence rather than configuration, and a layout engine would move it every
-  time it was asked. Health is an overlay from `/api/mesh`; the working agent
-  glows and its edges animate, both as class toggles on stable ids so a run tick
-  never redraws the diagram. Colour carries state — running, done, failed, down —
+  time it was asked. Health is an overlay from `/api/mesh`; the working agents
+  glow and their edges animate, both as class toggles on stable ids so a run tick
+  never redraws the diagram. "Working" is the stage the orchestrator's lines name,
+  held through the analyst's long silences, plus any agent heard narrating in the
+  last few seconds — during ingest that is three at once, which a single glowing
+  node could only flicker between. Colour carries state — running, done, failed, down —
   and never identity: eight agents in eight hues would leave nothing distinct to
   say *this is the one working*.
 - **Sign-off.** A finished run can be approved or rejected. Recorded, not
