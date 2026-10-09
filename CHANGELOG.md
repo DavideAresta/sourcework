@@ -15,6 +15,16 @@ hosted sibling `sourcework-cloud` carries its own `__version__` the same way.
 One release tag covers both distributions; the sections below name which one a
 change belongs to.
 
+## [0.6.13] — 2026-10-09
+
+### Changed
+
+- Say which claims could not be placed, and what the model called them
+- Give each concurrent analyst slice its own narration lane instead of one word salad
+- Separate acceptance criteria with a line break instead of a literal &lt;br&gt;
+- Stop claude-code's evidence losing its locators to a label or a clause id
+- Ship the reviewed draft when a revision round dies instead of failing the run
+
 ## [0.6.12] — 2026-09-17
 
 ### Changed
