@@ -35,6 +35,32 @@ SAMPLES = ROOT / "examples" / "sample_inputs"
 OUT = ROOT / "out"
 
 
+def ports_in_use() -> list[int]:
+    """Agent ports something else already holds.
+
+    Checked before starting, because the failure is silent and expensive: the
+    stub agents cannot bind, the readiness probe below is answered by whatever
+    *does* hold the ports, and the demo then drives that mesh - a running
+    `sourcework app` with a real backend, spending real quota on the sample
+    inputs. That happened for nine minutes against a desktop install before
+    anybody noticed.
+    """
+    import importlib
+    import socket
+
+    # Asked by connecting, the way the e2e test asks: something *answering*
+    # is the hazard. A trial bind would also trip on the TIME_WAIT sockets the
+    # e2e suite leaves behind, which in CI run just before this.
+    busy = []
+    for name in AGENTS:
+        port = importlib.import_module(AGENTS[name]).PORT
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                busy.append(port)
+    return busy
+
+
 def start_agents() -> list[int]:
     import importlib
 
@@ -70,6 +96,16 @@ async def wait_ready(ports: list[int], timeout: float = 30.0) -> None:
 
 
 async def main() -> int:
+    busy = ports_in_use()
+    if busy:
+        print(
+            f"Ports {', '.join(map(str, busy))} are already in use - a mesh is probably "
+            "running (`sourcework app`, `serve-all`, the desktop app). The demo would drive "
+            "that mesh, with whatever real model it is configured for, instead of its own "
+            "stub agents. Stop it and run the demo again.",
+            file=sys.stderr,
+        )
+        return 2
     ports = start_agents()
     await wait_ready(ports)
 
