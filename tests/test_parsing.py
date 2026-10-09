@@ -192,6 +192,69 @@ def test_case_and_stray_brackets_do_not_lose_a_good_locator():
     assert _resolve_locator("  [[p.4]] ", known) == "p.4"
 
 
+def test_a_heading_cited_with_the_label_the_prompt_showed_still_resolves():
+    """The document prompt's own example is `heading: Scope`, but the markdown
+    and HTML readers name a section by its bare heading. Generating a PRD from
+    the demo pack with claude-code, every one of 26 claims from the refinement
+    notes came back as `heading: Retention` and lost its locator - and with it
+    every citation that pointed there."""
+    from sourcework.agents.extraction import _resolve_locator
+
+    headings = {"Retention", "Return window", "Free returns and the handling fee"}
+
+    assert _resolve_locator("heading: Retention", headings) == "Retention"
+    assert _resolve_locator("Section: return window", headings) == "Return window"
+    assert _resolve_locator(
+        "heading: Free returns and the handling fee", headings
+    ) == "Free returns and the handling fee"
+
+
+def test_a_bare_heading_finds_a_section_its_reader_labelled():
+    """The other direction: the Confluence reader names sections `heading:
+    Scope`, and a model citing just `Scope` meant exactly that place."""
+    from sourcework.agents.extraction import _resolve_locator
+
+    assert _resolve_locator("Scope", {"preamble", "heading: Scope"}) == "heading: Scope"
+
+
+def test_a_docx_heading_resolves_to_the_text_under_it_not_the_heading_line():
+    """A DOCX yields `heading: Scope` for the heading line alone and `Scope` for
+    the paragraphs beneath it. A claim lives in the paragraphs."""
+    from sourcework.agents.extraction import _resolve_locator
+
+    assert _resolve_locator("section: scope", {"heading: Scope", "Scope"}) == "Scope"
+
+
+def test_a_locator_with_detail_appended_keeps_the_part_a_reader_can_check():
+    """Asked for the page, a model reading a spec answers `p.2 (BR-05)` - more
+    precise than asked, and on the same run 31 of 39 claims from the business
+    requirements were unplaced because of it. The page is checkable; the
+    reference after it is the model's word, so it is dropped, not trusted."""
+    from sourcework.agents.extraction import _resolve_locator
+
+    pages = {"p.1", "p.2", "p.10", "slide 4"}
+
+    assert _resolve_locator("p.2 (BR-05)", pages) == "p.2"
+    assert _resolve_locator("p.1 (Scope)", pages) == "p.1"
+    assert _resolve_locator("p.10 [Open items]", pages) == "p.10"
+    assert _resolve_locator("slide 4, title", pages) == "slide 4"
+    assert _resolve_locator("p.2 - Service levels", pages) == "p.2"
+
+
+def test_appended_detail_cannot_turn_a_near_miss_into_a_wrong_place():
+    """The looser passes must not make a locator precise, confident and wrong.
+    A page range is not its first page, and a heading is not every heading it
+    happens to begin."""
+    from sourcework.agents.extraction import _resolve_locator
+
+    assert _resolve_locator("p.1-2 (Scope)", {"p.1", "p.2"}) is None
+    assert _resolve_locator("p.12 (Annex)", {"p.1", "p.2"}) is None
+    assert _resolve_locator("Return window (exceptions)", {"Return"}) is None
+    assert _resolve_locator(
+        "heading: Scope (phase 1), BR-02", {"Scope", "Scope (phase 1)"}
+    ) == "Scope (phase 1)"
+
+
 async def test_evidence_from_a_multi_block_batch_is_not_all_pinned_to_the_first():
     """The bug this pair of fixes exists for.
 

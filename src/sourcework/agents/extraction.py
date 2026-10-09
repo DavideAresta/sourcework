@@ -192,16 +192,35 @@ def _locate_by_text(claim: str, batch: list[Block]) -> str | None:
 
 _TIMESTAMP = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
 
+_LABEL = re.compile(r"(?:heading|section)\s*:\s*", re.IGNORECASE)
+"""A section label. Some readers put it in their locators, some models in their
+answers, and the two do not agree on when."""
+
+_QUALIFIER = re.compile(r"\s*(?:[(\[,;:]|[-–—]\s)")
+"""What separates a locator from detail a model appended to it: ``p.2 (BR-05)``,
+``slide 4, title``, ``Scope - exceptions``. A bare space is deliberately not
+one, or the heading ``Return`` would claim ``Return window``."""
+
 
 def _resolve_locator(claimed: str | None, allowed: set[str]) -> str | None:
     """The canonical locator a model meant, or ``None`` if it named nothing real.
 
-    Three passes, each stricter than the model's likely sloppiness and looser
-    than the last:
+    Five passes, each looser than the last and all stricter than the model's
+    likely sloppiness:
 
     * exact, which is what the prompt asks for and usually gets;
     * ignoring case, surrounding whitespace and the ``[[ ]]`` a model sometimes
       copies along with the value;
+    * ignoring a ``heading:`` / ``section:`` label on either side. The
+      markdown and HTML readers name a section by its bare heading, Confluence
+      by ``heading: Scope``, and a model writes whichever it last saw. The
+      label is not part of the place, yet it cost every one of 26 claims from
+      the demo pack's refinement notes their locator on claude-code;
+    * a real locator with detail appended - ``p.2 (BR-05)``. The model was more
+      precise than asked, and the same run lost 31 of 39 page numbers from the
+      business requirements to it. The position is what the reader can check,
+      so that is what is kept; the qualifier is the model's word and is
+      dropped rather than trusted;
     * for anything containing a timestamp, matching on the timestamp alone -
       a transcript locator is ``00:12:40 Priya Raman`` and a model citing the
       line it read writes ``00:12:40``. Returning the canonical form keeps the
@@ -223,6 +242,25 @@ def _resolve_locator(claimed: str | None, allowed: set[str]) -> str | None:
     by_tidy = {tidy(a): a for a in allowed}
     if wanted in by_tidy:
         return by_tidy[wanted]
+
+    def unlabelled(value: str) -> str:
+        found = _LABEL.match(value)
+        return value[found.end():] if found else value
+
+    bare = unlabelled(wanted)
+    by_bare: dict[str, str] = {}
+    # Unlabelled first, so where a DOCX offers both `heading: Scope` (the
+    # heading line alone) and `Scope` (the text under it), the text wins.
+    for key in sorted(by_tidy, key=lambda k: bool(_LABEL.match(k))):
+        by_bare.setdefault(unlabelled(key), by_tidy[key])
+    if bare in by_bare:
+        return by_bare[bare]
+
+    # Longest first: with both `Scope` and `Scope (phase 1)` on offer,
+    # `Scope (phase 1), BR-02` means the second, and only the order can tell.
+    for key in sorted(by_bare, key=len, reverse=True):
+        if key and bare.startswith(key) and _QUALIFIER.match(bare, len(key)):
+            return by_bare[key]
 
     stamp = _TIMESTAMP.search(claimed)
     if stamp is None:
