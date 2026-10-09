@@ -61,6 +61,31 @@ def test_markdown_table_cells_escape_pipes(prd: PRDDocument):
     assert r"a \| b \| c" in md
 
 
+def test_several_acceptance_criteria_are_separated_by_a_line_break_not_its_escape(
+    prd: PRDDocument,
+):
+    """Escaping the joined cell escaped the renderer's own `<br>`, so every PRD
+    with two or more criteria per requirement showed `&lt;br&gt;` between them -
+    sixty times in one demo-pack run, in the app and in the downloaded file."""
+    prd.requirements.requirements[0].acceptance_criteria = ["Label in 15 min", "Refund in 5 days"]
+    md = to_markdown(prd)
+    row = next(ln for ln in md.splitlines() if ln.startswith("| REQ-001"))
+
+    assert "• Label in 15 min<br>• Refund in 5 days" in row
+    assert "&lt;br&gt;" not in md
+
+
+def test_a_criterion_cannot_smuggle_markup_into_the_cell(prd: PRDDocument):
+    """The fix escapes each criterion instead of the cell, so the hardening the
+    cell-level escape provided has to hold per criterion."""
+    prd.requirements.requirements[0].acceptance_criteria = ["<script>x</script> | ok", "fine"]
+    md = to_markdown(prd)
+    row = next(ln for ln in md.splitlines() if ln.startswith("| REQ-001"))
+
+    assert "<script>" not in row
+    assert r"&lt;script&gt;x&lt;/script&gt; \| ok<br>• fine" in row
+
+
 def test_review_block_renders(prd: PRDDocument):
     report = ReviewReport(
         findings=[

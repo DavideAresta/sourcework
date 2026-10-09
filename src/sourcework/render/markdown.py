@@ -65,12 +65,16 @@ def render(prd: PRDDocument, review: ReviewReport | None = None) -> str:
                 f"{' @ ' + ref.locator if ref.locator else ''}"
                 for ref in r.source_refs
             ) or "**unsupported**"
-            crit = "<br>".join(f"• {c}" for c in r.acceptance_criteria) or "_none_"
+            # Each criterion is escaped on its own and the `<br>` goes in after:
+            # escaping the joined cell turned the renderer's own line breaks into
+            # a literal `&lt;br&gt;` between every pair of criteria, in the
+            # downloaded file and in the app alike.
+            crit = "<br>".join(f"• {_esc(c)}" for c in r.acceptance_criteria) or "_none_"
             tag = " `derived`" if r.derived else ""
             est_cell = f" {_esc(_effort_cell(r))} |" if any_effort else ""
             L.append(
                 f"| {r.id} | {r.priority.value.upper()} |{est_cell} **{_esc(r.title)}**{tag}<br>"
-                f"{_esc(r.statement)} | {_esc(crit)} | {_esc(sources)} |"
+                f"{_esc(r.statement)} | {crit} | {_esc(sources)} |"
             )
         L.append("")
 
