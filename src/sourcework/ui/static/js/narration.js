@@ -57,7 +57,7 @@ export function narrationPanel() {
   );
 
   let open = true;
-  let current = null; // { kind, agent, node }
+  let current = null; // { kind, agent, lane, node }
   let follow = true;
   let chars = 0;
 
@@ -75,19 +75,23 @@ export function narrationPanel() {
   function push(event) {
     const kind = event.stream_kind || 'text';
     const agent = event.agent || '';
+    // Which of an agent's concurrent calls this is — the analyst's slices run
+    // at once. Without it their text joined one block and read as word salad.
+    const lane = event.lane || '';
+    const same = current && current.kind === kind && current.agent === agent && current.lane === lane;
     const text = event.message || '';
 
     card.hidden = false;
-    if (!text && current && current.kind === kind && current.agent === agent) return;
+    if (!text && same) return;
 
-    if (!current || current.kind !== kind || current.agent !== agent) {
+    if (!same) {
       const body = el('span', { class: 'body' });
       const block = el('div', { class: `block ${kind}` },
-        el('span', { class: 'who' }, [agent, LABEL[kind] ?? kind].filter(Boolean).join(' · ')),
+        el('span', { class: 'who' }, [agent, lane, LABEL[kind] ?? kind].filter(Boolean).join(' · ')),
         body,
       );
       stream.append(block);
-      current = { kind, agent, node: body };
+      current = { kind, agent, lane, node: body };
       prune();
     }
 

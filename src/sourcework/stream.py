@@ -41,7 +41,7 @@ from sourcework.backends.base import ON_CHUNK, StreamChunk
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Narrator", "current_sink", "encode", "decode", "stream_to", "MARKER"]
+__all__ = ["Narrator", "current_sink", "encode", "decode", "lane", "stream_to", "MARKER"]
 
 _SINK: ContextVar[ON_CHUNK | None] = ContextVar("sourcework_stream_sink", default=None)
 
@@ -61,6 +61,34 @@ def stream_to(sink: ON_CHUNK | None) -> Iterator[None]:
         _SINK.reset(token)
 
 
+@contextlib.contextmanager
+def lane(name: str) -> Iterator[None]:
+    """Stamp everything narrated inside the block as coming from ``name``.
+
+    For an agent that runs several model calls at once under one task - the
+    analyst's evidence slices. They share the task's sink, and the narrator
+    glues consecutive chunks of one kind together, so three slices thinking at
+    once came out as one sentence woven from all three, word by word. A lane
+    keeps each call's words with each other, and names it for the reader.
+
+    Install it inside the concurrent task, not around the ``gather``: the sink
+    is a context variable, and each task sees its own copy.
+    """
+    parent = _SINK.get()
+    if parent is None:  # nobody is watching; nothing to label
+        yield
+        return
+
+    def labelled(chunk: StreamChunk) -> None:
+        try:
+            parent(StreamChunk(kind=chunk.kind, text=chunk.text, lane=name))
+        except Exception:  # noqa: BLE001 - never break the pipe reader
+            logger.debug("narration lane failed", exc_info=True)
+
+    with stream_to(labelled):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Wire format
 #
@@ -76,8 +104,13 @@ MARKER = "\x1fsourcework-stream\x1f"
 plausibly start with any prefix a person might type; this one cannot."""
 
 
-def encode(kind: str, text: str, *, agent: str | None = None) -> str:
-    return MARKER + json.dumps({"kind": kind, "text": text, "agent": agent})
+def encode(kind: str, text: str, *, agent: str | None = None, lane: str | None = None) -> str:
+    node = {"kind": kind, "text": text, "agent": agent}
+    # Beside the agent, never folded into it: the architecture view finds the
+    # node to light up by agent name, and `analyst · slice 2/3` names no node.
+    if lane:
+        node["lane"] = lane
+    return MARKER + json.dumps(node)
 
 
 def decode(message: str) -> dict[str, str] | None:
@@ -110,16 +143,22 @@ class Narrator:
 
     Used as an async context manager around the work being narrated::
 
-        async with Narrator(publish) as narrator, stream_to(narrator.sink):
-            ...
+        async with Narrator(publish) as narrator:
+            with stream_to(narrator.sink):
+                ...
 
     Consecutive chunks of the same kind are concatenated, so a burst of
     single-token deltas becomes one message. Exiting flushes what is left.
+
+    Chunks are buffered per :func:`lane`, and only chunks from the same lane
+    are ever concatenated: ``publish`` receives ``(kind, text, lane)``, one
+    call per run of a kind within a lane, so concurrent calls arrive as
+    paragraphs of their own rather than interleaved word by word.
     """
 
     def __init__(
         self,
-        publish: Callable[[str, str], Awaitable[None]],
+        publish: Callable[[str, str, str | None], Awaitable[None]],
         *,
         interval_s: float = PUBLISH_INTERVAL_S,
         budget: int = DEFAULT_BUDGET,
@@ -127,7 +166,9 @@ class Narrator:
         self._publish = publish
         self._interval = interval_s
         self._remaining = budget
-        self._pending: list[list[str]] = []  # [kind, text] pairs, mutated in place
+        # lane -> [kind, text] pairs, mutated in place. A dict keeps the lanes
+        # in the order they first spoke, so a flush reads in a stable order.
+        self._pending: dict[str | None, list[list[str]]] = {}
         self._task: asyncio.Task | None = None
 
     # -- the sink ----------------------------------------------------------
@@ -145,16 +186,17 @@ class Narrator:
                 if not chunk.kind:
                     return
                 text = ""
-            if self._pending and self._pending[-1][0] == chunk.kind:
+            pending = self._pending.setdefault(chunk.lane, [])
+            if pending and pending[-1][0] == chunk.kind:
                 # `step` is a status, not prose: the newest one replaces the
                 # last rather than being glued onto it. Concatenating would
                 # produce "thinking… 50 tokensthinking… 150 tokens".
                 if chunk.kind == "step":
-                    self._pending[-1][1] = text
+                    pending[-1][1] = text
                 else:
-                    self._pending[-1][1] += text
+                    pending[-1][1] += text
             else:
-                self._pending.append([chunk.kind, text])
+                pending.append([chunk.kind, text])
         except Exception:  # noqa: BLE001 - never break the pipe reader
             logger.debug("narration sink failed", exc_info=True)
 
@@ -180,12 +222,13 @@ class Narrator:
     async def _flush(self) -> None:
         if not self._pending:
             return
-        batch, self._pending = self._pending, []
-        for kind, text in batch:
-            try:
-                await self._publish(kind, text)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - narration is never worth a run
-                logger.debug("could not publish narration", exc_info=True)
-                return
+        batch, self._pending = self._pending, {}
+        for lane_name, pending in batch.items():
+            for kind, text in pending:
+                try:
+                    await self._publish(kind, text, lane_name)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - narration is never worth a run
+                    logger.debug("could not publish narration", exc_info=True)
+                    return

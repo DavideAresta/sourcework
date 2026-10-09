@@ -274,10 +274,10 @@ def _narration_publisher(updater: TaskUpdater, skill_id: str):  # noqa: ANN202
     reader from mistaking it for a human-readable line.
     """
 
-    async def publish(kind: str, text: str) -> None:
+    async def publish(kind: str, text: str, lane: str | None = None) -> None:
         await updater.update_status(
             TaskState.TASK_STATE_WORKING,
-            new_text_message(encode(kind, text, agent=skill_id), role=Role.ROLE_AGENT),
+            new_text_message(encode(kind, text, agent=skill_id, lane=lane), role=Role.ROLE_AGENT),
         )
 
     return publish

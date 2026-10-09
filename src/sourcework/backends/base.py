@@ -255,6 +255,10 @@ class StreamChunk:
     kind: str
     """reasoning | text | step"""
     text: str
+    lane: str | None = None
+    """Which of several concurrent calls inside one agent this came from.
+    Backends never set it; :func:`sourcework.stream.lane` stamps it on the way
+    through, because only the caller knows the calls are concurrent."""
 
 
 ON_CHUNK = Callable[[StreamChunk], None]

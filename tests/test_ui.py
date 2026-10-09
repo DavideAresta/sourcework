@@ -1239,7 +1239,7 @@ async def test_the_narrator_coalesces_and_flushes_what_is_left():
 
     published: list[tuple[str, str]] = []
 
-    async def publish(kind: str, text: str) -> None:
+    async def publish(kind: str, text: str, lane: str | None = None) -> None:
         published.append((kind, text))
 
     # A long interval: nothing should be published until the block exits, which
@@ -1259,7 +1259,7 @@ async def test_a_runaway_model_cannot_grow_the_browser_without_bound():
 
     published: list[tuple[str, str]] = []
 
-    async def publish(kind: str, text: str) -> None:
+    async def publish(kind: str, text: str, lane: str | None = None) -> None:
         published.append((kind, text))
 
     async with Narrator(publish, interval_s=60, budget=10) as narrator:
@@ -1273,13 +1273,101 @@ async def test_a_failing_sink_never_reaches_the_pipe_reader():
     from sourcework.backends.base import StreamChunk
     from sourcework.stream import Narrator
 
-    async def publish(kind: str, text: str) -> None:
+    async def publish(kind: str, text: str, lane: str | None = None) -> None:
         raise RuntimeError("subscriber exploded")
 
     # The sink runs inside the loop draining the CLI's stdout. An exception
     # there stops the drain and deadlocks the very call it was narrating.
     async with Narrator(publish, interval_s=60) as narrator:
         narrator.sink(StreamChunk(kind="text", text="hello"))
+
+
+async def test_the_narrator_never_glues_one_lane_onto_another():
+    """Two calls at once share the task's sink. Coalescing by kind alone joined
+    their tokens into one sentence woven from both; within a lane it still
+    coalesces, so each call reads as its own paragraph."""
+    from sourcework import stream
+    from sourcework.backends.base import StreamChunk
+    from sourcework.stream import Narrator
+
+    published: list[tuple[str | None, str, str]] = []
+
+    async def publish(kind: str, text: str, lane: str | None = None) -> None:
+        published.append((lane, kind, text))
+
+    async def call(name: str, words: list[str]) -> None:
+        with stream.lane(name):
+            for word in words:
+                stream.current_sink()(StreamChunk(kind="reasoning", text=word))
+                await asyncio.sleep(0)  # hand over, as two pipe readers would
+
+    async with Narrator(publish, interval_s=60) as narrator:
+        with stream.stream_to(narrator.sink):
+            await asyncio.gather(call("slice 1/2", ["a ", "b"]), call("slice 2/2", ["c ", "d"]))
+
+    assert published == [("slice 1/2", "reasoning", "a b"), ("slice 2/2", "reasoning", "c d")]
+
+
+def test_a_lane_with_nobody_watching_costs_nothing():
+    """Most mesh calls are unwatched. A lane there must not install a sink,
+    which is what tells a CLI backend to pay for streaming."""
+    from sourcework import stream
+
+    with stream.lane("slice 1/3"):
+        assert stream.current_sink() is None
+
+
+async def test_the_orchestrator_relay_keeps_the_lane_it_restamps_the_agent_on():
+    """The relay re-encodes every narration with the agent's pipeline name.
+    Rebuilt without the lane, the slices merged back into one stream between
+    the analyst and the browser, however carefully the analyst kept them apart."""
+    from sourcework import stream
+    from sourcework.agents.orchestrator import pipeline
+    from sourcework.models import (
+        Evidence,
+        ExtractionResult,
+        Modality,
+        RequirementSet,
+        SourceDocument,
+    )
+
+    class Pool:
+        usage = type("U", (), {"as_dict": staticmethod(dict)})()
+
+        async def discover(self):  # noqa: ANN202
+            return {"ingestion": ["extract_document"], "requirements": ["analyse_requirements"],
+                    "writer": ["write_prd"]}
+
+        async def call(self, agent, skill, payload, on_progress=None):  # noqa: ANN001, ANN202
+            if skill == "extract_document":
+                source = SourceDocument(id="s", uri="inline:n", title="N", modality=Modality.FREETEXT)
+                return ExtractionResult(source=source, evidence=[Evidence(
+                    id="e", source_id="s", modality=Modality.FREETEXT, text="t", locator="n",
+                )]).model_dump(mode="json")
+            if skill == "analyse_requirements":
+                await on_progress(stream.encode(
+                    "reasoning", "weighing", agent="analyse_requirements", lane="slice 2/3"
+                ))
+                return RequirementSet().model_dump(mode="json")
+            from sourcework.models import PRDDocument
+
+            return {"prd": PRDDocument(title="T").model_dump(mode="json"),
+                    "markdown": "# T", "confluence_storage": "<p>T</p>"}
+
+    told: list[str] = []
+
+    async def notify(message: str) -> None:
+        told.append(message)
+
+    request = PRDRequest(
+        title="T", inputs=[InputRef(uri="inline:n", text="t", title="N")], review_rounds=0
+    )
+    await pipeline.run(request, Pool(), notify=notify)
+
+    narrated = [n for n in map(stream.decode, told) if n]
+    assert narrated == [
+        {"kind": "reasoning", "text": "weighing", "agent": "analyst", "lane": "slice 2/3"}
+    ]
 
 
 async def test_narration_reaches_subscribers_without_being_stored(tmp_path: Path):
@@ -1302,12 +1390,19 @@ async def test_narration_reaches_subscribers_without_being_stored(tmp_path: Path
             await asyncio.sleep(0)  # let the subscription register
 
         await manager._narrate("a1", {"kind": "reasoning", "text": "hm", "agent": "writer"})
+        await manager._narrate(
+            "a1", {"kind": "reasoning", "text": "so", "agent": "analyst", "lane": "slice 2/3"}
+        )
         await manager._publish("a1", None)  # close the stream
         await asyncio.wait_for(watcher, timeout=5)
 
         narration = [e for e in seen if e["kind"] == "stream"]
         assert narration and narration[0]["message"] == "hm"
         assert narration[0]["agent"] == "writer"
+        # The browser draws a lane as its own block; dropped here, the
+        # analyst's slices would merge back into one in the panel.
+        assert narration[0]["lane"] == ""
+        assert narration[1]["lane"] == "slice 2/3"
         # Persisting a token stream would rewrite the whole run record to SQLite
         # thousands of times per run, for something nothing downstream cites.
         assert (await store.get("a1")).events == []
@@ -1321,7 +1416,7 @@ async def test_a_step_supersedes_rather_than_accumulates():
 
     published: list[tuple[str, str]] = []
 
-    async def publish(kind: str, text: str) -> None:
+    async def publish(kind: str, text: str, lane: str | None = None) -> None:
         published.append((kind, text))
 
     async with Narrator(publish, interval_s=60) as narrator:

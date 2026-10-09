@@ -605,6 +605,14 @@ What it adds is what a browser needs and a protocol does not:
   publishing on a timer. The sink itself can never raise: an exception there
   would stop the drain and deadlock the very call it was narrating.
 
+  *Laned.* Coalescing by kind assumes one call at a time, and the analyst
+  breaks that: its evidence slices run concurrently under one task and share
+  its sink, so their tokens wove into a single sentence from all of them.
+  Each slice runs inside `stream.lane("slice 2/3")`, the narrator buffers per
+  lane, and the lane travels beside the agent name — not folded into it,
+  because the architecture view finds the node to light by agent name — to
+  the panel, which heads each block `analyst · slice 2/3 · thinking`.
+
   *Ephemeral.* It is published and never stored. Persisting a token stream
   would rewrite the whole run record to SQLite thousands of times per run, for
   something no requirement cites. Narration events carry `seq: null`, which is

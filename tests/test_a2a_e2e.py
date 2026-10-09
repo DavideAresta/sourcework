@@ -329,7 +329,7 @@ def narrating_agent():
 
     class Executor(SkillExecutor):
         def __init__(self) -> None:
-            self.skills = {"echo": self.echo}
+            self.skills = {"echo": self.echo, "slices": self.slices}
             super().__init__()
 
         async def echo(self, payload: dict) -> Echo:
@@ -340,13 +340,34 @@ def narrating_agent():
                 sink(StreamChunk(kind="text", text="the answer"))
             return Echo(summary="watched" if sink is not None else "unwatched")
 
+        async def slices(self, payload: dict) -> Echo:
+            """Two calls at once under one task, the way the analyst runs its
+            evidence slices, taking turns token by token."""
+
+            async def one(name: str, words: list[str]) -> None:
+                with stream.lane(name):
+                    for word in words:
+                        sink = stream.current_sink()
+                        if sink is not None:
+                            sink(StreamChunk(kind="reasoning", text=word))
+                        await asyncio.sleep(0)
+
+            await asyncio.gather(
+                one("slice 1/2", ["customers ", "seeking ", "a return"]),
+                one("slice 2/2", ["acceptance ", "criteria ", "for the page"]),
+            )
+            return Echo(summary="sliced")
+
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
 
     app = build_app(
-        build_card(name="Probe", description="d", url=url, skills=[skill("echo", "Echo", "d")]),
+        build_card(
+            name="Probe", description="d", url=url,
+            skills=[skill("echo", "Echo", "d"), skill("slices", "Slices", "d")],
+        ),
         Executor(),
     )
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
@@ -389,6 +410,35 @@ async def test_narration_travels_back_over_a2a(narrating_agent):
         ("text", "the answer"),
     ]
     assert all(h["agent"] == "echo" for h in heard)
+    # A single call has no lane, and says nothing about one on the wire.
+    assert all("lane" not in h for h in heard)
+
+
+async def test_concurrent_calls_in_one_agent_arrive_with_their_own_words(narrating_agent):
+    """The analyst's slices run at once and share the task's sink. Before lanes
+    the narrator glued their tokens into one stream, and the demo pack showed it
+    live: "I'm working on customers seeking acceptance a criteria for a return
+    different page". Each call's words must arrive together, and named."""
+    from sourcework import stream
+
+    heard: list[dict] = []
+
+    async def on_progress(message: str) -> None:
+        narration = stream.decode(message)
+        if narration:
+            heard.append(narration)
+
+    async with AgentPool(registry=narrating_agent, narrate=True) as pool:
+        await pool.call("probe", "slices", {}, on_progress=on_progress)
+
+    by_lane: dict[str, str] = {}
+    for h in heard:
+        by_lane[h["lane"]] = by_lane.get(h["lane"], "") + h["text"]
+    assert by_lane == {
+        "slice 1/2": "customers seeking a return",
+        "slice 2/2": "acceptance criteria for the page",
+    }
+    assert all(h["agent"] == "slices" for h in heard)
 
 
 async def test_nothing_is_narrated_to_a_caller_that_did_not_ask(narrating_agent):

@@ -146,13 +146,16 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
                 # it rather than prefixed. It bypasses `say` so the run log is
                 # not asked to transcribe thousands of tokens of the model
                 # thinking out loud; `Progress` declines to log it for the same
-                # reason on the way out.
+                # reason on the way out. The lane rides through untouched:
+                # re-stamping drops it otherwise, and the analyst's concurrent
+                # slices arrive back at the browser as one interleaved stream.
                 if notify is not None:
                     await notify(
                         stream.encode(
                             str(narration.get("kind") or "text"),
                             str(narration.get("text") or ""),
                             agent=agent,
+                            lane=narration.get("lane") or None,
                         )
                     )
                 return

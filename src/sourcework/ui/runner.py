@@ -279,6 +279,7 @@ class RunManager:
                 "t": now_iso(),
                 "kind": "stream",
                 "agent": narration.get("agent") or "",
+                "lane": narration.get("lane") or "",
                 "stream_kind": narration.get("kind") or "text",
                 "message": narration.get("text") or "",
             },

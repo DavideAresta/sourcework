@@ -21,7 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from sourcework import checkpoint
+from sourcework import checkpoint, stream
 from sourcework.a2a_common import Progress, SkillError, SkillExecutor, build_card, public_url, skill
 from sourcework.agents.prompts import load
 from sourcework.agents.schemas import AnalyseRequest
@@ -281,9 +281,13 @@ class RequirementsExecutor(SkillExecutor):
             async with semaphore:
                 await progress(f"Slice {index + 1}/{len(batches)}: {len(batch)} evidence item(s)")
                 try:
-                    drafts[index] = await self.llm.structured(
-                        system + "\n\n" + SLICE, prompt, RequirementDraft, role="reasoning"
-                    )
+                    # Its own lane, because the slices run at once under one
+                    # task and would otherwise narrate as a single stream with
+                    # their words shuffled together.
+                    with stream.lane(f"slice {index + 1}/{len(batches)}"):
+                        drafts[index] = await self.llm.structured(
+                            system + "\n\n" + SLICE, prompt, RequirementDraft, role="reasoning"
+                        )
                 except Exception as exc:  # noqa: BLE001 - one slice must not kill the set
                     logger.exception("evidence slice %d failed", index + 1)
                     failures.append(f"slice {index + 1}: {type(exc).__name__}: {exc}")
