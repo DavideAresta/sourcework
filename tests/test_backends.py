@@ -1174,6 +1174,59 @@ def test_a_backend_that_reports_nothing_still_counts_as_a_call():
     assert ledger.calls == 1
 
 
+def test_the_ledger_counts_what_answered_not_what_was_tried():
+    """A run's configuration says what it asked for; this is what answered. A
+    failed attempt is a call - it cost time and maybe money - but it wrote
+    nothing, so it is not counted against a model."""
+    with usage_module.track() as ledger:
+        usage_module.record("claude-code", None, "claude-opus-5-5", answered=True)
+        usage_module.record("claude-code", None, "claude-opus-5-5", answered=True)
+        usage_module.record("claude-code", None, "claude-sonnet-5-5", answered=True)
+        usage_module.record("claude-code", None)  # a timeout
+        usage_module.record("copilot-cli", None, None, answered=True)
+
+    totals = ledger.as_dict()["backends"]
+    assert totals["claude-code"]["calls"] == 4
+    assert totals["claude-code"]["models"] == {"claude-opus-5-5": 2, "claude-sonnet-5-5": 1}
+    assert totals["copilot-cli"]["models"] == {usage_module.DEFAULT_MODEL: 1}
+
+
+def test_which_model_answered_survives_the_trip_across_the_mesh():
+    """Every agent is its own process and returns its ledger to the caller,
+    which folds them. Dropping `models` in the fold would leave the run record
+    saying what it cost but not what produced it."""
+    with usage_module.track() as writer:
+        usage_module.record("claude-code", None, "claude-opus-5-5", answered=True)
+    with usage_module.track() as critic:
+        usage_module.record("claude-code", None, "claude-opus-5-5", answered=True)
+
+    total = usage_module.UsageLedger()
+    total.merge(writer.as_dict())
+    total.merge(critic.as_dict())
+
+    assert total.as_dict()["backends"]["claude-code"]["models"] == {"claude-opus-5-5": 2}
+
+
+async def test_claude_code_names_the_model_that_actually_answered(cli):
+    """The result object has no `model` field, so reading one reported no model
+    for every call. The id is the key of `modelUsage`; with a helper model on
+    the side, the one that wrote the answer is the one that wrote the most."""
+    cli.script(_claude_json(modelUsage={
+        "claude-haiku-5-5": {"outputTokens": 12},
+        "claude-opus-5-5": {"outputTokens": 4100},
+    }))
+    out = await ClaudeCodeBackend().generate(request())
+
+    assert out.model == "claude-opus-5-5"
+
+
+async def test_claude_code_without_a_model_record_says_so_rather_than_guessing(cli):
+    cli.script(_claude_json())
+    out = await ClaudeCodeBackend().generate(request())
+
+    assert out.model is None
+
+
 # ---------------------------------------------------------------------------
 # Process helpers
 # ---------------------------------------------------------------------------

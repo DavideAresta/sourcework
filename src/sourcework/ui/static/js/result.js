@@ -11,6 +11,7 @@ import * as notify from './notify.js';
 import { refineTab } from './refine.js';
 import { narrationPanel } from './narration.js';
 import { railway, hero } from './railway.js';
+import { roleLabel } from './roles.js';
 
 const KIND_CLASS = { error: 'error', done: 'done', status: 'status' };
 
@@ -339,7 +340,7 @@ export function runView(runId, { onChanged }) {
       el('h1', {}, run.title),
       el('div', { class: 'row', style: 'margin-bottom:14px' },
         el('span', { class: status[0] }, el('span', { class: `dot ${run.status === 'running' ? 'pulse' : ''}` }), status[1]),
-        el('span', { class: 'pill' }, run.backend),
+        modelPill(run),
         // A run that skipped a source still finishes `ok`. The status pill
         // cannot say so, and the list of what was skipped lives at the bottom
         // of the last tab - so the count travels with the status, and says
@@ -665,6 +666,64 @@ export function runView(runId, { onChanged }) {
         : el('div', { class: 'empty' }, 'Nothing flagged.'));
   }
 
+  // The backend the run resolved to and, beside it, the model doing the hard
+  // thinking - the one a reader most often wants to know. Every role is on
+  // hover, and a finished run's pill opens the Run tab, where the whole record
+  // is. Before the run has said, the pill can only repeat what was asked for;
+  // the resolved line is at the top of Progress by then.
+  function modelPill(run) {
+    const llm = run.result?.stats?.llm;
+    if (!llm) return el('span', { class: 'pill' }, run.backend);
+    const thinking = llm.models?.reasoning;
+    const title = Object.entries(llm.models ?? {})
+      .map(([role, model]) => `${roleLabel(role)}: ${model || 'backend default'}`)
+      .join('\n');
+    return el('a', {
+      href: '#', class: 'pill', title,
+      onClick: (e) => { e.preventDefault(); showTab('Run'); },
+    }, thinking ? `${llm.backend} · ${thinking}` : llm.backend);
+  }
+
+  // What the run ran on. The configuration is what the orchestrator resolved
+  // when the run started; "answered by" is what the backends reported back,
+  // which is the part that can differ - a call failed over, a role left to a
+  // backend's default, an alias like `opus` resolved to a dated id.
+  function modelSection(run, usage) {
+    const llm = run.result?.stats?.llm;
+    const answered = Object.entries(usage.backends ?? {}).flatMap(([backend, row]) =>
+      Object.entries(row.models ?? {}).map(([model, n]) => `${backend} · ${model} ×${n}`));
+    const answeredRow = answered.length
+      ? el('tr', {}, el('td', {}, 'Answered by'), el('td', { class: 'mono' }, answered.join(', ')))
+      : null;
+
+    if (!llm) {
+      // Runs from before the record existed. Saying so beats a blank, and the
+      // request (below) still holds whatever the run explicitly asked for.
+      return [
+        el('h3', {}, 'Model'),
+        el('p', { class: 'small muted' },
+          'Not recorded — this run predates the model record. What it explicitly asked for '
+          + 'is under Request, below.'),
+        answeredRow ? el('div', { class: 'table-wrap' }, el('table', {}, el('tbody', {}, answeredRow))) : null,
+      ];
+    }
+
+    const origin = llm.source === 'run' ? 'chosen for this run' : 'configured default';
+    return [
+      el('h3', {}, 'Model'),
+      el('div', { class: 'table-wrap' }, el('table', {},
+        el('tbody', {},
+          el('tr', {}, el('td', {}, 'Backend'), el('td', { class: 'mono' }, `${llm.backend} — ${origin}`)),
+          ...Object.entries(llm.models ?? {}).map(([role, model]) => el('tr', {},
+            el('td', {}, roleLabel(role)),
+            el('td', { class: 'mono' }, model || 'backend default'))),
+          el('tr', {}, el('td', {}, 'Effort'), el('td', { class: 'mono' }, llm.effort || 'model default')),
+          el('tr', {}, el('td', {}, 'Failover'),
+            el('td', { class: 'mono' }, (llm.failover ?? []).join(' → ') || 'none')),
+          answeredRow))),
+    ];
+  }
+
   function statsTab(run) {
     const stats = run.result?.stats ?? {};
     const usage = run.usage ?? stats.usage ?? {};
@@ -696,6 +755,7 @@ export function runView(runId, { onChanged }) {
 
     return el('div', {},
       tiles,
+      ...modelSection(run, usage),
       costRows.length ? el('h3', {}, 'Spend') : null,
       costRows.length ? el('div', { class: 'table-wrap' }, el('table', {},
         el('thead', {}, el('tr', {}, ...['Backend', 'Calls', 'In', 'Out', 'Cost'].map((h) => el('th', {}, h)))),

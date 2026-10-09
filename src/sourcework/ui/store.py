@@ -105,7 +105,12 @@ class Run:
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "error": self.error,
-            "backend": ((self.request.get("llm") or {}).get("backend")) or "(configured default)",
+            # What the run resolved to, once it has said; until then what it
+            # asked for. "(configured default)" alone stopped meaning anything
+            # the first time somebody changed the settings after the run.
+            "backend": (stats.get("llm") or {}).get("backend")
+            or ((self.request.get("llm") or {}).get("backend"))
+            or "(configured default)",
             # Lineage lives in the request rather than a column: a refinement
             # IS its request, and a separate column could disagree with it.
             "parent_id": (self.request.get("baseline") or {}).get("run_id"),

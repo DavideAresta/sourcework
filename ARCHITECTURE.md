@@ -448,6 +448,20 @@ what it spent as an extra data part alongside its result, `AgentPool` folds
 those into a running total, and the pipeline reports it in `stats.usage`. The
 side-channel part means no response schema has to grow a field about billing.
 
+The ledger also counts **which model answered**, per backend — calls that
+failed are calls, but they wrote nothing, so only answers are counted against a
+model. Claude Code names the model in its result's `modelUsage`, which is the
+only place an alias like `opus` turns into the dated id that actually ran.
+
+Beside it, the run records the configuration it **resolved** to: the
+orchestrator works out backend, model per role, effort and failover chain
+before the first model call, says it as the run's first progress line, and
+keeps it as `stats.llm`. The request alone could not: a run on the configured
+default recorded only "(configured default)", which stopped meaning anything the
+first time somebody changed the settings. The UI's Run tab shows both — what
+the run was set up to use, and what answered — because they differ whenever a
+call fails over or a role is left to a backend's default.
+
 ### 4.1 Versions, not edits
 
 A PRD gets refined: an open question is answered, a follow-up meeting happens,

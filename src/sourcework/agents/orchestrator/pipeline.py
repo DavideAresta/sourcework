@@ -34,6 +34,8 @@ from sourcework.agents.schemas import (
     WriteRequest,
     WriteResult,
 )
+from sourcework.backends import resolve_chain
+from sourcework.config import effective_llm
 from sourcework.confluence.client import ConfluenceClient
 from sourcework.ingest.fetch import guess_modality
 from sourcework.models import (
@@ -60,6 +62,42 @@ ROUTES: dict[Modality, tuple[str, str]] = {
 }
 
 MAX_CONCURRENT_INGEST = 6
+
+SHOWN_ROLES = ("default", "reasoning", "vision", "critic")
+"""The roles the agents actually ask for, in the order the run form lists them.
+``fast`` exists in the settings but nothing calls it, and listing it would
+claim a model took part in a run that it never touched."""
+
+
+def llm_config(request: PRDRequest) -> dict[str, object]:
+    """The model configuration this run uses - resolved, not as requested.
+
+    The request carries only what the caller chose. "Configured default" is
+    whatever the mesh's settings say, and those change the moment someone
+    edits them; a run recorded as "(configured default)" then no longer says
+    what produced it. Resolved here, in the process that drives the pipeline,
+    and kept with the result, it still does.
+    """
+    base = effective_llm()
+    cfg = request.llm.applied_to(base) if request.llm else base
+    return {
+        "backend": cfg.active_backend,
+        "source": "run" if request.llm and request.llm.backend else "settings",
+        "models": {role: cfg.model_for(role) for role in SHOWN_ROLES},
+        "effort": cfg.effort,
+        "failover": resolve_chain(cfg)[1:],
+    }
+
+
+def describe_llm(llm: dict) -> str:  # noqa: ANN001 - the dict llm_config returns
+    """One line for the progress log, where a running run shows it first."""
+    origin = "chosen for this run" if llm["source"] == "run" else "configured default"
+    models = ", ".join(
+        f"{role} {model or 'backend default'}" for role, model in llm["models"].items()
+    )
+    failover = " → ".join(llm["failover"]) or "none"
+    effort = llm["effort"] or "model default"
+    return f"{llm['backend']} ({origin}); {models}; effort {effort}; failover {failover}"
 
 
 @dataclass
@@ -197,6 +235,11 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
             f"{unusable}. Nothing was read, so no evidence was lost - "
             "start the model server (or pick a backend that is running) and run this again."
         )
+
+    # Said before any model is called, so a run in progress shows what it is
+    # running on, and kept for the stats so a finished one still does.
+    llm = llm_config(request)
+    await say(f"Models: {describe_llm(llm)}")
 
     # -- 1. expand Confluence queries into concrete inputs -----------------
     inputs = list(request.inputs)
@@ -514,6 +557,10 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
             "sources": len(extractions),
             "evidence": evidence_count,
             "requirements": len(requirement_set.requirements),
+            # What the run was configured to use. What actually answered -
+            # which differs on failover, or when a role is left to a backend's
+            # default - is per backend under usage, as `models`.
+            "llm": llm,
             # What the run actually cost, gathered from every agent that
             # answered. The orchestrator makes no model calls itself, so
             # without this the only honest total it could report is zero.

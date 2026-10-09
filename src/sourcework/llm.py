@@ -290,7 +290,16 @@ class LLM:
                 )
                 continue
 
-            usage_ledger.record(backend_id, result.usage)
+            # The model the backend says answered, else the one it was asked for:
+            # claude-code resolves an alias like `opus` to a dated id, the CLIs
+            # that take no model when none is configured say nothing at all. A
+            # truncated answer is not counted as one - it is raised just below.
+            usage_ledger.record(
+                backend_id,
+                result.usage,
+                result.model or model,
+                answered=not (result.usage is not None and result.usage.truncated),
+            )
             if result.usage is not None and result.usage.truncated:
                 # The backend reached its output limit: the answer is a prefix,
                 # not a finished one. Handing the fragment to the JSON parser

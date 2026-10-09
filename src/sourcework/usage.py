@@ -30,6 +30,11 @@ from sourcework.backends.base import LLMUsage
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MODEL = "(backend default)"
+"""What an answer is counted under when its backend would not say which model
+gave it - the CLIs that take a model only when one is configured, and echo
+back nothing when it is not."""
+
 
 @dataclass
 class BackendTotals:
@@ -41,9 +46,16 @@ class BackendTotals:
     credits: float = 0.0
     """Raw provider credits, kept next to the converted cost rather than
     replacing it - the conversion rate is ours and can change."""
+    models: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    """Answers per model, as the backend named it. The configuration says what
+    a run asked for; this says what answered - which differs whenever a role is
+    left to the backend's default, an alias like ``opus`` resolves to a dated
+    id, or failover moved a call. Calls that failed are in ``calls`` only."""
 
-    def add(self, usage: LLMUsage | None) -> None:
+    def add(self, usage: LLMUsage | None, model: str | None = None, *, answered: bool = False) -> None:
         self.calls += 1
+        if answered:
+            self.models[model or DEFAULT_MODEL] += 1
         if usage is None:
             return
         self.input_tokens += usage.input_tokens or 0
@@ -60,8 +72,10 @@ class UsageLedger:
     def __init__(self) -> None:
         self.by_backend: dict[str, BackendTotals] = defaultdict(BackendTotals)
 
-    def record(self, backend: str, usage: LLMUsage | None) -> None:
-        self.by_backend[backend].add(usage)
+    def record(
+        self, backend: str, usage: LLMUsage | None, model: str | None = None, *, answered: bool = False
+    ) -> None:
+        self.by_backend[backend].add(usage, model, answered=answered)
 
     def merge(self, serialised: dict) -> None:
         """Fold in another ledger's :meth:`as_dict`, from another process.
@@ -80,6 +94,8 @@ class UsageLedger:
             totals.credits += float(row.get("credits") or 0)
             for unit, value in (row.get("cost") or {}).items():
                 totals.cost_by_unit[unit] += float(value)
+            for model, answers in (row.get("models") or {}).items():
+                totals.models[model] += int(answers or 0)
 
     @property
     def calls(self) -> int:
@@ -96,6 +112,7 @@ class UsageLedger:
                     "cache_read_tokens": t.cache_read_tokens,
                     "cost": dict(t.cost_by_unit),
                     "credits": t.credits or None,
+                    "models": dict(t.models),
                 }
                 for backend, t in self.by_backend.items()
             },
@@ -122,11 +139,17 @@ def current() -> UsageLedger | None:
     return _current.get()
 
 
-def record(backend: str, usage: LLMUsage | None) -> None:
-    """Add one call to the active ledger, if there is one. A no-op otherwise."""
+def record(
+    backend: str, usage: LLMUsage | None, model: str | None = None, *, answered: bool = False
+) -> None:
+    """Add one call to the active ledger, if there is one. A no-op otherwise.
+
+    ``answered`` marks a call that produced the answer, which is the only kind
+    counted against a model: a timeout says nothing about what wrote the PRD.
+    """
     ledger = _current.get()
     if ledger is not None:
-        ledger.record(backend, usage)
+        ledger.record(backend, usage, model, answered=answered)
 
 
 @contextlib.contextmanager

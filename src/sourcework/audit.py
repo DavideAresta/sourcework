@@ -28,6 +28,7 @@ def build_bundle(run: Any) -> bytes:  # noqa: ANN401 - ui.store.Run, imported la
     imported structurally to keep this module free of the UI's import graph."""
     result = run.result or {}
     prd = result.get("prd") or {}
+    llm = (result.get("stats") or {}).get("llm") or {}
 
     members: dict[str, bytes] = {
         "request.json": _json(_redact_request(run.request)),
@@ -50,10 +51,15 @@ def build_bundle(run: Any) -> bytes:  # noqa: ANN401 - ui.store.Run, imported la
         "created_at": run.created_at,
         "finished_at": run.finished_at,
         "sourcework_version": __version__,
-        # What produced it. The request's llm block is the per-run choice; the
-        # configured default is what the mesh was started with.
-        "backend": (run.request.get("llm") or {}).get("backend") or "(configured default)",
-        "models": (run.request.get("llm") or {}).get("models") or {},
+        # What produced it: the configuration the run resolved to, which the
+        # orchestrator records. A run older than that record falls back to its
+        # request - the per-run choice, with "(configured default)" standing for
+        # whatever the mesh was started with at the time.
+        "backend": llm.get("backend")
+        or (run.request.get("llm") or {}).get("backend")
+        or "(configured default)",
+        "models": llm.get("models") or (run.request.get("llm") or {}).get("models") or {},
+        "llm": llm or None,
         "standards": (result.get("review") or {}).get("standards") or "",
         "usage": run.usage,
         "approval": run.approval,

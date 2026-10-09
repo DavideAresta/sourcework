@@ -243,7 +243,7 @@ class ClaudeCodeBackend(LLMBackend):
             raise EmptyBackendResponseError(
                 "claude-code returned an empty result field", backend=self.id, usage=usage
             )
-        return BackendResult(text=str(text), usage=usage, model=node.get("model"))
+        return BackendResult(text=str(text), usage=usage, model=_model_from(node))
 
 
 def _api_models() -> list[str]:
@@ -284,6 +284,29 @@ def _api_models() -> list[str]:
     except Exception as exc:  # noqa: BLE001 - any transport or parse failure is offline behaviour
         logger.warning("anthropic models list unavailable: %s", exc)
         return []
+
+
+def _model_from(node: dict) -> str | None:
+    """The model that actually answered, as the CLI names it.
+
+    Not ``node["model"]``: the result object has no such field, so reading it
+    reported no model for every call. The id lives in ``modelUsage``, keyed by
+    model - and with an alias like ``opus`` or no ``--model`` at all, it is the
+    only place that says which model that turned out to be. More than one key
+    means the CLI used a helper model on the side; the one that wrote the most
+    is the one that answered.
+    """
+    if node.get("model"):
+        return str(node["model"])
+    per_model = node.get("modelUsage")
+    if not isinstance(per_model, dict) or not per_model:
+        return None
+
+    def written(item: tuple[str, object]) -> int:
+        row = item[1]
+        return int(row.get("outputTokens") or 0) if isinstance(row, dict) else 0
+
+    return max(per_model.items(), key=written)[0]
 
 
 def _usage_from(node: dict) -> LLMUsage | None:
