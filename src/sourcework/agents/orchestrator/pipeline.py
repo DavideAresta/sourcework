@@ -317,6 +317,27 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
 
     review: ReviewResponse | None = None
     written: WriteResult | None = None
+    # The newest draft together with the review *of that draft*. A revision
+    # round that fails falls back to this pair rather than failing the run: the
+    # first draft and its review are a complete, self-consistent PRD, and they
+    # were the expensive part. Measured on the demo pack with claude-code: the
+    # revision call ran 613s against a 600s limit, and the whole run - ingest,
+    # analysis, draft and a ten-minute review - was thrown away with it.
+    reviewed: tuple[WriteResult, ReviewResponse] | None = None
+
+    async def keep_reviewed_draft(round_no: int, stage: str, exc: Exception) -> None:
+        nonlocal written, review
+        assert reviewed is not None  # noqa: S101 - only called once a round was reviewed
+        written, review = reviewed
+        detail = exc.detail if isinstance(exc, RemoteAgentError) else f"{type(exc).__name__}: {exc}"
+        # A failure, not a warning: the reader is holding a document that was
+        # due one more revision and did not get it, and the review attached to
+        # it still lists the findings that revision was meant to fix.
+        log.failures.append(
+            f"revision round {round_no} ({stage}): {detail}. Shipped the round "
+            f"{round_no - 1} draft with its own review instead."
+        )
+        await say(f"Revision round {round_no} failed ({stage}); keeping the reviewed draft")
 
     for round_no in range(max(1, request.review_rounds + 1)):
         label = "Drafting" if round_no == 0 else f"Revising (round {round_no})"
@@ -327,12 +348,18 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
         written = await saved.aload(f"write:{round_no}", write_fp, WriteResult.model_validate)
         if written is None:
             await say(label)
-            with clock(f"write_{round_no}"):
-                written = WriteResult.model_validate(
-                    await pool.call(
-                        "writer", "write_prd", write_request, on_progress=relay("writer")
+            try:
+                with clock(f"write_{round_no}"):
+                    written = WriteResult.model_validate(
+                        await pool.call(
+                            "writer", "write_prd", write_request, on_progress=relay("writer")
+                        )
                     )
-                )
+            except Exception as exc:  # noqa: BLE001 - CancelledError is not an Exception
+                if reviewed is None:
+                    raise
+                await keep_reviewed_draft(round_no, "writer", exc)
+                break
             await saved.asave(f"write:{round_no}", write_fp, written)
         else:
             await say(f"{label}: reusing the draft from the interrupted run")
@@ -345,15 +372,26 @@ async def run(request: PRDRequest, pool: AgentPool, *, notify=None) -> PRDResult
         review = await saved.aload(f"review:{round_no}", review_fp, ReviewResponse.model_validate)
         if review is None:
             await say("Reviewing")
-            with clock(f"review_{round_no}"):
-                review = ReviewResponse.model_validate(
-                    await pool.call(
-                        "critic", "review_prd", review_request, on_progress=relay("critic")
+            try:
+                with clock(f"review_{round_no}"):
+                    review = ReviewResponse.model_validate(
+                        await pool.call(
+                            "critic", "review_prd", review_request, on_progress=relay("critic")
+                        )
                     )
-                )
+            except Exception as exc:  # noqa: BLE001 - CancelledError is not an Exception
+                if reviewed is None:
+                    raise
+                # The revised draft exists but nobody has judged it, and a
+                # shipped PRD carries its own verdict. Attaching the previous
+                # review to it would print findings about text it no longer
+                # contains; shipping it bare would drop the verdict entirely.
+                await keep_reviewed_draft(round_no, "critic", exc)
+                break
             await saved.asave(f"review:{round_no}", review_fp, review)
         else:
             await say("Reusing the review from the interrupted run")
+        reviewed = (written, review)
         blocking = review.report.blocking
         await say(f"Review: {review.verdict}, {len(blocking)} blocking finding(s)")
         # The review above is of the draft just written, so the report attached

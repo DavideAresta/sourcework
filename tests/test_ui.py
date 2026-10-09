@@ -1526,9 +1526,9 @@ def test_each_backend_owns_the_credentials_only_it_reads():
 
 def test_a_limit_shows_the_default_it_would_otherwise_use(tmp_path: Path):
     fields = {f["key"]: f for f in env_file.describe(tmp_path / "missing.env")}
-    # Placeholder, not value: shown so an empty box reads as "600s, because that
+    # Placeholder, not value: shown so an empty box reads as "1200s, because that
     # is the default" rather than as an unknown - without writing it anywhere.
-    assert fields["SOURCEWORK_LLM__CLI_TIMEOUT_S"]["placeholder"] == "600.0"
+    assert fields["SOURCEWORK_LLM__CLI_TIMEOUT_S"]["placeholder"] == "1200.0"
     assert fields["SOURCEWORK_LLM__ANALYSIS_BATCH_ITEMS"]["placeholder"] == "70"
     assert fields["SOURCEWORK_LLM__CLI_TIMEOUT_S"]["value"] == ""
 

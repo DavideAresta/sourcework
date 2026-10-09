@@ -168,7 +168,16 @@ class LLMSettings(BaseModel):
     timeout_s: float = 180.0
     """Timeout for an API call. CLI backends use :attr:`cli_timeout_s`."""
 
-    cli_timeout_s: float = 600.0
+    cli_timeout_s: float = 1200.0
+    """Timeout for one call to a CLI backend.
+
+    The writer's *revision* is the call that sets this, not the analyst: it
+    re-emits the whole narrative with the critic's findings folded in, and on
+    the demo pack claude-code took 613s for it - past the old 600s default, so
+    the run died one call from the end. Opus, which a desktop install picks for
+    the reasoning role, is slower again. Twenty minutes leaves headroom without
+    letting a hung CLI hold a run for an hour; the mesh's read timeout derives
+    from this, so raising it here raises that too."""
 
     analysis_batch_chars: int = 60_000
     """Above this much rendered evidence, the analyst stops trying to do it in

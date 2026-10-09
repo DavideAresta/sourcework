@@ -124,8 +124,8 @@ class AgentPool:
         The read side was worse. On a streaming response httpx applies the read
         timeout *per chunk*, so 600s did not mean "this call may take ten
         minutes"; it meant "ten minutes of silence ends this call". Against work
-        that :attr:`LLMSettings.cli_timeout_s` already permits to spend exactly
-        600 seconds in a single attempt - times ``empty_retries``, times
+        that :attr:`LLMSettings.cli_timeout_s` (then 600s too) permitted to spend
+        in a single attempt - times ``empty_retries``, times
         ``max_retries``, times the length of the failover chain - the transport
         was given less rope than the thing it had to carry, and a slow analyst
         was indistinguishable from a dead one.

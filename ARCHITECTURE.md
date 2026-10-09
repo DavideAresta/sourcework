@@ -189,6 +189,13 @@ blocking or major findings, they are folded into `revision_notes` and the
 writer re-drafts with them in its system prompt. `review_rounds` bounds the
 loop; it exits early when nothing blocking remains.
 
+A revision round that fails — the writer timing out on the re-draft, or the
+critic on its review — does not fail the run. The last draft *together with
+its own review* ships instead, and `stats.failures` says which round was lost.
+Never the revised draft under the previous verdict: that would print findings
+about text the document no longer contains. A failure in the first round still
+fails the run, because there is no reviewed draft yet to stand behind.
+
 ### 5.1 The analyst slices large evidence sets
 
 The analyst is the one call whose **prompt and answer both** scale with the
