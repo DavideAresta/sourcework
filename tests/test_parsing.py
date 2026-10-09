@@ -286,6 +286,48 @@ async def test_evidence_from_a_multi_block_batch_is_not_all_pinned_to_the_first(
     assert [e.locator for e in evidence] == ["p.2", "p.3", None]
 
 
+async def test_a_claim_nothing_could_place_is_reported_with_what_the_model_wrote():
+    """It used to lose its locator silently, and the analyst then dropped every
+    citation of it - noticed in the mesh log, never in the run's stats. One
+    demo-pack run lost half a PDF's locators that way and could not be diagnosed
+    afterwards, because nothing had kept what the model actually wrote."""
+    from sourcework.agents.extraction import extract_evidence
+    from sourcework.models import Modality, SourceDocument
+
+    blocks = [("p.1", "Opening remarks."), ("p.2", "Returns are free.")]
+    claims = [
+        {"text": "Returns are free.", "locator": "p.2"},
+        {"text": "A restated claim from somewhere.", "locator": "Systems of record ¶3"},
+        {"text": "Another restated claim.", "locator": None},
+    ]
+
+    class FakeLLM:
+        async def structured(self, system, user, model, **kw):  # noqa: ANN001
+            return model.model_validate({"summary": "s", "items": claims, "warnings": []})
+
+    source = SourceDocument(id="src-1", uri="file:///a.pdf", title="A", modality=Modality.DOCUMENT)
+    _, _, warnings = await extract_evidence(FakeLLM(), source, blocks)
+
+    assert len(warnings) == 1
+    assert "2 of 3 claim(s) could not be placed" in warnings[0]
+    assert "'Systems of record ¶3'" in warnings[0]
+
+
+async def test_a_source_whose_claims_all_landed_says_nothing_about_placing_them():
+    from sourcework.agents.extraction import extract_evidence
+    from sourcework.models import Modality, SourceDocument
+
+    class FakeLLM:
+        async def structured(self, system, user, model, **kw):  # noqa: ANN001
+            items = [{"text": "Returns are free.", "locator": "p.2 (BR-01)"}]
+            return model.model_validate({"summary": "s", "items": items, "warnings": []})
+
+    source = SourceDocument(id="src-1", uri="file:///a.pdf", title="A", modality=Modality.DOCUMENT)
+    _, _, warnings = await extract_evidence(FakeLLM(), source, [("p.1", "x"), ("p.2", "y")])
+
+    assert warnings == []
+
+
 async def test_a_single_block_batch_still_gets_its_locator():
     """When the batch *is* one block, every claim in it demonstrably came from
     that block - so the fallback is knowledge, not a guess."""

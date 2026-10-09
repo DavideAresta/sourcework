@@ -94,6 +94,7 @@ async def extract_evidence(
     evidence: list[Evidence] = []
     summaries: list[str] = []
     warnings: list[str] = []
+    unplaced: list[str | None] = []  # what the model called each claim nothing could place
 
     for index, batch in enumerate(batches, start=1):
         rendered = "\n\n".join(f"[[{loc}]]\n{text}" for loc, text in batch)
@@ -132,6 +133,8 @@ async def extract_evidence(
                 or _locate_by_text(item.text, batch)
                 or fallback
             )
+            if locator is None:
+                unplaced.append(item.locator)
             evidence.append(
                 Evidence(
                     source_id=source.id,
@@ -143,6 +146,26 @@ async def extract_evidence(
                     confidence=item.confidence,
                 )
             )
+
+    if unplaced:
+        # Said out loud, with what the model actually wrote. An unplaced claim
+        # used to lose its locator silently; the first sign was the analyst
+        # dropping its citations, in the mesh log and never in the run's stats.
+        # A demo-pack run on claude-code lost half of one PDF's locators that
+        # way and could not be diagnosed afterwards, because nothing had kept
+        # the locators it had been given.
+        named = sorted({c.strip() for c in unplaced if c and c.strip()})
+        given = (
+            "locators given: " + ", ".join(repr(c) for c in named[:3])
+            + (f" and {len(named) - 3} more" if len(named) > 3 else "")
+            if named
+            else "no locator given"
+        )
+        warnings.append(
+            f"{len(unplaced)} of {len(evidence)} claim(s) could not be placed in the "
+            f"source, so any citation of them will be dropped ({given})"
+        )
+        logger.warning("unplaced claims in %s, locators given: %r", source.title, unplaced)
 
     return evidence, " ".join(summaries).strip(), warnings
 
