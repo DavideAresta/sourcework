@@ -61,19 +61,40 @@ def ports_in_use() -> list[int]:
     return busy
 
 
-def start_agents() -> list[int]:
+Agent = tuple[uvicorn.Server, threading.Thread, int]
+
+
+def start_agents() -> list[Agent]:
     import importlib
 
-    ports = []
+    agents = []
     for name in AGENTS:
         module = importlib.import_module(AGENTS[name])
         app = build_app(module.card(), module.executor())
         server = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=module.PORT, log_level="error")
         )
-        threading.Thread(target=server.run, daemon=True).start()
-        ports.append(module.PORT)
-    return ports
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        agents.append((server, thread, module.PORT))
+    return agents
+
+
+def stop_agents(agents: list[Agent]) -> None:
+    """Stop every agent and wait for it, before the interpreter does.
+
+    Left to die with the process, the eight servers were daemon threads still
+    inside their event loops while Python finalised - and on 3.11 that ended
+    the process with a segfault two seconds after the demo had written its
+    PRD, failing CI on a run that had succeeded. All are told first and joined
+    after, so the shutdowns overlap instead of queueing.
+    """
+    for server, _, _ in agents:
+        server.should_exit = True
+    for _, thread, port in agents:
+        thread.join(timeout=10)
+        if thread.is_alive():
+            print(f"agent on port {port} did not stop within 10s", file=sys.stderr)
 
 
 async def wait_ready(ports: list[int], timeout: float = 30.0) -> None:
@@ -106,9 +127,17 @@ async def main() -> int:
             file=sys.stderr,
         )
         return 2
-    ports = start_agents()
-    await wait_ready(ports)
+    agents = start_agents()
+    try:
+        await wait_ready([port for _, _, port in agents])
+        return await generate()
+    finally:
+        # Off the event loop: joining blocks, and the servers' own loops are
+        # the ones being waited on, not this one.
+        await asyncio.to_thread(stop_agents, agents)
 
+
+async def generate() -> int:
     async with AgentPool() as pool:
         found = await pool.discover()
         print("Mesh:")
