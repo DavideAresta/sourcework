@@ -15,6 +15,15 @@ hosted sibling `sourcework-cloud` carries its own `__version__` the same way.
 One release tag covers both distributions; the sections below name which one a
 change belongs to.
 
+## [0.6.14] — 2026-10-13
+
+### Changed
+
+- Stop the demo's agents before exiting so Python 3.11 cannot segfault on the way out
+- Refuse to run the demo against a mesh that is already up
+- Record and show the model configuration each run actually used
+- Light every agent that is working on the architecture view, ingest included
+
 ## [0.6.13] — 2026-10-09
 
 ### Changed
