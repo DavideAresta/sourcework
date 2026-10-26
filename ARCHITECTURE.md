@@ -160,8 +160,9 @@ immediately rather than half-way through. Optional agents degrade: no
 skipped; no `critic` means the review loop is bypassed.
 
 **Routing** is by modality, resolved in this order: explicit `modality` on the
-input → `confluence://` scheme → `inline:` with text → file extension /
-media type. The route table is data:
+input → `confluence://` scheme, a Cloud `/wiki/spaces/` URL or any URL under the
+configured Confluence base URL → `inline:` with text → file extension / media
+type. The route table is data:
 
 ```python
 ROUTES = {
@@ -313,6 +314,27 @@ API details that are easy to get wrong, and are handled explicitly:
 - 429 handling honours `Retry-After` with exponential backoff and jitter
 - v2 pagination is cursor-based; `_links.next` is relative to the *origin*, not
   to `_links.base`
+
+**Data Center** (and Server) is a separate API rather than an older version of
+the same one, selected by `SOURCEWORK_CONFLUENCE__DEPLOYMENT` (`auto` decides
+from the host). The client keeps one interface and branches per call:
+
+- there is no v2: reads, CQL (`/rest/api/content/search`, which takes `expand`
+  so hits carry their space key), attachments and writes all go through
+  `/rest/api/content`, which addresses spaces by key — no space-id lookup
+- the write body is nested like the read body (`body.storage.{value,
+  representation}`); a parent is `ancestors: [{id}]`, and an update without
+  `ancestors` leaves the page where it is
+- authentication is a personal access token as `Bearer`; behind an SSO gateway
+  Basic auth with a password is often disabled outright
+- `_links.next` and `_links.download` are relative to `_links.base`, context path
+  included; both are followed only on the configured origin, since they are
+  fetched with the token
+- attachments download inline from `_links.download`, with no signed media
+  host, and their media type lives under `extensions` — normalised to the
+  top-level `mediaType` the agent filters images on
+- page URLs have no `/wiki/` marker, so routing recognises them by the
+  configured base URL instead
 
 ## 8. Model layer
 

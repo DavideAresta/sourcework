@@ -390,9 +390,19 @@ FIELDS: tuple[Field, ...] = (
     # -- Confluence --------------------------------------------------------
     Field("SOURCEWORK_CONFLUENCE__BASE_URL", "Base URL", "Confluence",
           placeholder="https://your-site.atlassian.net/wiki",
-          help="Scoped tokens use https://api.atlassian.com/ex/confluence/<cloudId>/wiki"),
-    Field("SOURCEWORK_CONFLUENCE__EMAIL", "Account email", "Confluence"),
-    Field("SOURCEWORK_CONFLUENCE__API_TOKEN", "API token", "Confluence", "password"),
+          help="Cloud scoped tokens use https://api.atlassian.com/ex/confluence/<cloudId>/wiki. "
+               "Data Center: the address you browse, with its context path if it has "
+               "one (https://wiki.example.com or https://example.com/confluence)."),
+    Field("SOURCEWORK_CONFLUENCE__DEPLOYMENT", "Deployment", "Confluence", "select",
+          ("auto", "cloud", "datacenter"),
+          help="auto means Cloud for *.atlassian.net and api.atlassian.com, Data Center "
+               "for anything else. Set cloud for a Cloud site on a custom domain; "
+               "datacenter covers Server too."),
+    Field("SOURCEWORK_CONFLUENCE__EMAIL", "Account email", "Confluence",
+          help="Cloud only. Data Center authenticates with the token alone."),
+    Field("SOURCEWORK_CONFLUENCE__API_TOKEN", "API token", "Confluence", "password",
+          help="Cloud: an Atlassian API token. Data Center: a personal access token "
+               "(profile → Personal Access Tokens, Confluence 7.9 or later)."),
     Field("SOURCEWORK_CONFLUENCE__DEFAULT_SPACE_KEY", "Default space key", "Confluence"),
     Field("SOURCEWORK_CONFLUENCE__DEFAULT_PARENT_ID", "Default parent page id", "Confluence"),
 

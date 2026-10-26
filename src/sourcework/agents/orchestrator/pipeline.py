@@ -35,7 +35,7 @@ from sourcework.agents.schemas import (
     WriteResult,
 )
 from sourcework.backends import resolve_chain
-from sourcework.config import effective_llm
+from sourcework.config import effective_llm, settings
 from sourcework.confluence.client import ConfluenceClient
 from sourcework.ingest.fetch import guess_modality
 from sourcework.models import (
@@ -121,7 +121,15 @@ class RunLog:
 def classify(ref: InputRef) -> Modality:
     if ref.modality:
         return ref.modality
-    if ref.uri.startswith("confluence://") or "/wiki/spaces/" in ref.uri:
+    # A Data Center page URL has no `/wiki/` marker, so being on the configured
+    # Confluence is what identifies it; otherwise it would go to the ingestion
+    # agent and be fetched anonymously - an SSO login page read as a source.
+    # Only the base URL is read here; the token stays with the Confluence agent.
+    if (
+        ref.uri.startswith("confluence://")
+        or "/wiki/spaces/" in ref.uri
+        or ConfluenceClient.under_base(ref.uri, settings().confluence.base_url)
+    ):
         return Modality.CONFLUENCE
     if ref.text is not None and ref.uri.startswith("inline:"):
         return Modality.FREETEXT

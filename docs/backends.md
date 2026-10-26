@@ -149,10 +149,18 @@ reports what tokens *would* have cost on the API, Copilot reports converted
 credits, LiteLLM reports the provider's own figure. Adding those together
 produces a number that means nothing.
 
-**Confluence** — unscoped API token → `base_url` is
-`https://<site>.atlassian.net/wiki`; scoped token → it must be
-`https://api.atlassian.com/ex/confluence/<cloudId>/wiki`. Only the Confluence
-agent ever sees the credentials.
+**Confluence** — on Cloud, an unscoped API token → `base_url` is
+`https://<site>.atlassian.net/wiki`; a scoped token → it must be
+`https://api.atlassian.com/ex/confluence/<cloudId>/wiki`. On Data Center (or
+Server), `base_url` is the address you browse, context path included, and
+`API_TOKEN` is a personal access token (Confluence 7.9 or later) sent as
+`Bearer`; `EMAIL` is unused. `DEPLOYMENT=auto` picks Cloud for `*.atlassian.net`
+and `api.atlassian.com` and Data Center for anything else — set it to `cloud`
+for a Cloud site on a custom domain. Page URLs on the configured host are routed
+to the Confluence agent, so a Data Center link works as an input like a
+`confluence://` one does; a `/display/SPACE/Title` link names no page id and is
+refused with a pointer to the `viewpage.action?pageId=` form. Only the
+Confluence agent ever sees the credentials.
 
 **Inter-agent auth** — set `SOURCEWORK_SECURITY__ENFORCE=1` and every agent
 declares an `apiKey` security scheme on its card and rejects unauthenticated

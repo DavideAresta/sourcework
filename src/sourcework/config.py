@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -375,17 +376,54 @@ class LLMSettings(BaseModel):
         return base or None
 
 
+CONFLUENCE_DEPLOYMENTS = ("auto", "cloud", "datacenter")
+
+
 class ConfluenceSettings(BaseModel):
     base_url: str = "https://example.atlassian.net/wiki"
+    deployment: str = "auto"
+    """``cloud``, ``datacenter`` (Server included), or ``auto``.
+
+    The two speak different APIs and authenticate differently, so the client has
+    to know which one it is talking to. ``auto`` decides from the host, which is
+    right for every Cloud site except one on a custom domain - that, and only
+    that, is what the explicit values are for."""
+
     email: str = ""
+    """Cloud only: the Atlassian account the API token belongs to. Data Center
+    authenticates with the token alone."""
+
     api_token: str = ""
+    """An Atlassian API token on Cloud, a personal access token on Data Center."""
+
     default_space_key: str = "PRD"
     default_parent_id: str | None = None
     timeout_s: float = 30.0
 
+    @field_validator("deployment", mode="before")
+    @classmethod
+    def _known_deployment(cls, value: Any) -> Any:
+        # Rejected rather than defaulted: a typo silently falling back to `auto`
+        # would send a Data Center token to the Cloud API as Basic auth and
+        # surface as a 401 that says nothing about why.
+        if isinstance(value, str):
+            value = value.strip().lower() or "auto"
+            if value not in CONFLUENCE_DEPLOYMENTS:
+                raise ValueError(f"deployment must be one of {', '.join(CONFLUENCE_DEPLOYMENTS)}")
+        return value
+
+    @property
+    def is_cloud(self) -> bool:
+        if self.deployment != "auto":
+            return self.deployment == "cloud"
+        host = (urlparse(self.base_url).hostname or "").lower()
+        return host.endswith(".atlassian.net") or host == "api.atlassian.com"
+
     @property
     def configured(self) -> bool:
-        return bool(self.email and self.api_token)
+        if self.is_cloud:
+            return bool(self.email and self.api_token)
+        return bool(self.api_token)
 
 
 class PeerSettings(BaseModel):

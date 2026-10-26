@@ -84,9 +84,12 @@ class ConfluenceExecutor(SkillExecutor):
         if page_id is None and req.uri.isdigit():
             page_id = req.uri
         if page_id is None:
+            # Data Center's `/display/SPACE/Title` links name a page by title
+            # alone. Titles are not resolved, so the error names a link that works.
             raise SkillError(
                 f"Could not find a page id in {req.uri!r}. Use confluence://SPACE/12345, "
-                "a page URL, or a bare page id."
+                "a page URL, or a bare page id. A Data Center /display/SPACE/Title "
+                "link carries no id: use the page's viewpage.action?pageId= link instead."
             )
 
         await progress(f"Fetching Confluence page {page_id}")
@@ -117,7 +120,11 @@ class ConfluenceExecutor(SkillExecutor):
                     for att in readable[:MAX_ATTACHMENTS]:
                         media = att.get("mediaType", "")
                         try:
-                            data = await cc.download_attachment(page_id, str(att["id"]))
+                            data = await cc.download_attachment(
+                                page_id,
+                                str(att["id"]),
+                                (att.get("_links") or {}).get("download"),
+                            )
                             extra, _ = documents.extract(data, media, att.get("title", ""))
                             blocks.extend(
                                 (f"attachment {att.get('title')} / {loc}", text)
