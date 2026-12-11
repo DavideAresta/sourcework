@@ -42,6 +42,7 @@ from sourcework.backends.base import (
     BackendQuotaError,
     BackendRequest,
     BackendResult,
+    BackendUnavailableError,
     EmptyBackendResponseError,
     LLMBackend,
     LLMUsage,
@@ -81,6 +82,21 @@ become another's auth source, so it does not travel.
 """
 
 _LOGIN_WARNED = False
+
+_AUTH_SIGNATURE = re.compile(
+    r"not logged in|please run /login|failed to authenticate|invalid api key"
+    r"|oauth (session|token)\b.*\b(expired|revoked)",
+    re.IGNORECASE,
+)
+"""How the CLI words "this login cannot be used", in an ``is_error`` result.
+
+Both of the first two were captured from the CLI itself: ``Not logged in ·
+Please run /login`` with no stored login, and ``Failed to authenticate: OAuth
+session expired and could not be refreshed`` once a login lapses. Neither
+carries a structured field on the result object (``api_error_status`` is null),
+so the text is the only signal. Matched only on results the CLI already marked
+failed, so a document that happens to say "not logged in" cannot trip it.
+"""
 
 
 def _warn_if_key_overrides_login() -> None:
@@ -198,6 +214,15 @@ class ClaudeCodeBackend(LLMBackend):
                 backend=self.id,
             )
         if result.exit_code != 0:
+            # The CLI exits 1 on an API-side failure but still writes its final
+            # `result` event, whose `result` field is the one-line reason. Read
+            # that first: error_detail() prefers stderr (which holds unrelated
+            # warnings) and then any event with an `error` key - in stream-json
+            # that is a 2 KB assistant message, which is what a user was shown
+            # instead of "your login expired".
+            verdict = _error_result(result.stdout)
+            if verdict is not None:
+                raise self._error_from(verdict)
             detail = process.error_detail(result)
             raise classify(f"claude-code failed (exit {result.exit_code}): {detail}", backend=self.id)
 
@@ -213,15 +238,10 @@ class ClaudeCodeBackend(LLMBackend):
         if not isinstance(node, dict):
             raise BackendError("claude-code returned a non-object JSON result", backend=self.id)
 
-        usage = _usage_from(node)
-
         if node.get("is_error"):
-            message = str(node.get("result") or "(no detail)")
-            if looks_like_quota(message):
-                raise BackendQuotaError(
-                    f"claude-code usage limit: {message}", backend=self.id, usage=usage
-                )
-            raise BackendError(f"claude-code error result: {message}", backend=self.id, usage=usage)
+            raise self._error_from(node)
+
+        usage = _usage_from(node)
 
         # Truncation is not a parse problem and must not reach the parser. The
         # response is genuinely incomplete, and the largest recoverable object
@@ -244,6 +264,38 @@ class ClaudeCodeBackend(LLMBackend):
                 "claude-code returned an empty result field", backend=self.id, usage=usage
             )
         return BackendResult(text=str(text), usage=usage, model=_model_from(node))
+
+    def _error_from(self, node: dict) -> BackendError:
+        """The exception for a result the CLI itself marked ``is_error``.
+
+        A missing or lapsed login is BackendUnavailableError - "no credentials"
+        is what that class is for - and says the one command that fixes it.
+        Without that, the run report reads as a pipeline fault, and nothing in
+        it points at a CLI login that SourceWork never manages itself.
+        """
+        usage = _usage_from(node)
+        message = str(node.get("result") or "(no detail)")
+        if _AUTH_SIGNATURE.search(message):
+            return BackendUnavailableError(
+                f"claude-code is not signed in ({message}). SourceWork runs the claude CLI on "
+                "its own stored login: run `claude auth login` in a terminal, then retry.",
+                backend=self.id,
+                usage=usage,
+            )
+        if looks_like_quota(message):
+            return BackendQuotaError(
+                f"claude-code usage limit: {message}", backend=self.id, usage=usage
+            )
+        return BackendError(f"claude-code error result: {message}", backend=self.id, usage=usage)
+
+
+def _error_result(stdout: str) -> dict | None:
+    """The CLI's final result object when it marks the call failed, else ``None``."""
+    try:
+        node = json.loads(_result_payload(stdout))
+    except ValueError:
+        return None
+    return node if isinstance(node, dict) and node.get("is_error") else None
 
 
 def _api_models() -> list[str]:

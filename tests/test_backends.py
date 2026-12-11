@@ -26,6 +26,7 @@ from sourcework.backends.agy import parse_output as agy_output
 from sourcework.backends.base import (
     BackendQuotaError,
     BackendRequest,
+    BackendUnavailableError,
     EmptyBackendResponseError,
     ImageInput,
     LLMUsage,
@@ -264,6 +265,71 @@ async def test_claude_code_session_limit_is_a_quota_error(cli):
     )
     with pytest.raises(BackendQuotaError):
         await ClaudeCodeBackend().generate(request())
+
+
+_EXPIRED = "Failed to authenticate: OAuth session expired and could not be refreshed"
+
+
+def _claude_failed_stream(result_text, **assistant_extra):
+    """stream-json as the CLI writes it when the API refuses the call: an
+    assistant event carrying the error, then the usual final `result` event.
+    Shapes trimmed from a live capture of `claude -p` with a lapsed login."""
+    assistant = {
+        "type": "assistant",
+        "message": {"model": "<synthetic>", "role": "assistant",
+                    "content": [{"type": "text", "text": result_text}]},
+        **assistant_extra,
+    }
+    final = {"type": "result", "subtype": "success", "is_error": True,
+             "terminal_reason": "api_error", "api_error_status": None,
+             "result": result_text, "usage": {"input_tokens": 0, "output_tokens": 0}}
+    return json.dumps(assistant) + "\n" + json.dumps(final) + "\n"
+
+
+async def test_claude_code_an_expired_login_says_how_to_sign_in_instead_of_dumping_events(cli):
+    """The CLI exits 1 here, and the exit path used to report whichever event
+    had an `error` key - a 2 KB assistant message the user had to read to
+    learn their login had lapsed. The run report must name the cause and the
+    one command that fixes it."""
+    cli.script(
+        _claude_failed_stream(_EXPIRED, error="authentication_failed",
+                              api_error_params={"login_expired": True}),
+        exit_code=1,
+    )
+    with pytest.raises(BackendUnavailableError) as raised:
+        await ClaudeCodeBackend().generate(request(on_chunk=lambda chunk: None))
+    message = str(raised.value)
+    assert "OAuth session expired" in message
+    assert "claude auth login" in message
+    assert '"type"' not in message
+
+
+async def test_claude_code_no_login_at_all_is_missing_credentials(cli):
+    """Plain JSON output, the CLI's exact wording when it has never been
+    signed in. Treated as a generic failure it read as a pipeline fault."""
+    cli.script(
+        json.dumps({"type": "result", "is_error": True,
+                    "result": "Not logged in · Please run /login"}),
+        exit_code=1,
+    )
+    with pytest.raises(BackendUnavailableError, match="claude auth login"):
+        await ClaudeCodeBackend().generate(request())
+
+
+async def test_claude_code_a_failed_exit_still_reads_the_clis_own_verdict(cli):
+    """A quota hit also exits 1. Its reason is the result event, not stderr -
+    which holds whatever the CLI warned about on the way (here the stdin
+    notice it prints when nothing is piped) and would have been reported
+    instead."""
+    cli.script(
+        _claude_failed_stream("You've hit your session limit · resets 2:50pm"),
+        exit_code=1,
+        stderr="Warning: no stdin data received in 3s, proceeding without it.",
+    )
+    with pytest.raises(BackendQuotaError) as raised:
+        await ClaudeCodeBackend().generate(request())
+    assert "session limit" in str(raised.value)
+    assert "stdin" not in str(raised.value)
 
 
 async def test_claude_code_never_hands_the_shared_anthropic_key_to_the_cli(cli, monkeypatch):

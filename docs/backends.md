@@ -9,7 +9,7 @@ An agent calls `llm.structured(...)`. What sits behind that is configuration:
 | `bedrock` | AWS Bedrock via LiteLLM | `AWS_REGION_NAME` + access/secret keys |
 | `vertex-ai` | Google Vertex AI via LiteLLM | `GOOGLE_APPLICATION_CREDENTIALS` + project/region |
 | `openai` | OpenAI via LiteLLM | `OPENAI_API_KEY` |
-| `claude-code` | `claude -p --output-format json` | the CLI's own login |
+| `claude-code` | `claude -p --output-format json` | the CLI's own login (`claude auth login`) |
 | `opencode-cli` | `opencode run --format json` | OpenCode's provider config |
 | `copilot-cli` | `copilot -p --output-format json` | `copilot login` |
 | `codex-cli` | `codex exec --json` | `codex login` |
@@ -33,6 +33,12 @@ SOURCEWORK_LLM__BACKEND=claude-code
 SOURCEWORK_LLM__CLAUDE_CODE_MODELS__DEFAULT=haiku
 SOURCEWORK_LLM__CLAUDE_CODE_MODELS__REASONING=sonnet
 ```
+
+SourceWork never manages that login, so it can lapse under a running mesh.
+When the `claude` CLI has no usable login, the run report says
+`claude-code is not signed in (…)` with the CLI's own reason and tells you to
+run `claude auth login`; the call moves on to the next backend in the failover
+order, if there is one.
 
 The claude-code model picker is live when it can be: with `ANTHROPIC_API_KEY`
 set, the settings page lists the account's models from Anthropic's models
