@@ -15,6 +15,13 @@ hosted sibling `sourcework-cloud` carries its own `__version__` the same way.
 One release tag covers both distributions; the sections below name which one a
 change belongs to.
 
+## [0.6.15] — 2026-12-11
+
+### Changed
+
+- Say "run claude auth login" when the claude CLI's login has lapsed
+- Read from and publish to Confluence Data Center, not only Cloud
+
 ## [0.6.14] — 2026-10-13
 
 ### Changed
