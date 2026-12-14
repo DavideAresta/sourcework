@@ -15,6 +15,15 @@ hosted sibling `sourcework-cloud` carries its own `__version__` the same way.
 One release tag covers both distributions; the sections below name which one a
 change belongs to.
 
+## [0.6.16] — 2026-12-14
+
+### Changed
+
+- Keep the version-location test green on machines with Claude Code worktrees
+- Find the AppImage packer wherever tauri-cli 2.13 puts it so releases ship again
+- Keep listing OpenCode models now that its CLI refuses --verbose and --refresh
+- Let open questions be answered with one click on a suggested answer
+
 ## [0.6.15] — 2026-12-11
 
 ### Changed
