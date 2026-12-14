@@ -455,61 +455,218 @@ def test_opencode_verbose_output_yields_names_beside_ids():
     assert names == {"opencode-go/deepseek-flash": "DeepSeek V4.1 Flash"}
 
 
-def test_opencode_ids_and_names_share_one_subprocess(monkeypatch):
-    """`probe` asks for both; running `opencode models` twice would double the
-    slowest part of opening the settings page."""
+@pytest.fixture
+def opencode_models(monkeypatch):
+    """A scripted `opencode` binary for model listing.
+
+    Records each argv and answers it with ``respond(argv) -> (exit, stdout,
+    stderr)``. Also forgets what earlier tests taught the module about the
+    binary's flags - that knowledge is process-wide by design.
+    """
     import sourcework.backends.opencode as oc
 
-    calls = []
-
-    class _Done:
-        returncode = 0
-        stderr = ""
-        stdout = (
-            "opencode-go/deepseek-flash\n"
-            '{\n  "name": "DeepSeek V4.1 Flash"\n}\n'
-        )
+    harness = SimpleNamespace(calls=[], respond=lambda argv: (0, "", ""))
 
     def fake_run(argv, **kwargs):  # noqa: ANN001, ANN202
-        calls.append(argv)
-        return _Done()
+        harness.calls.append(list(argv))
+        code, out, err = harness.respond(list(argv))
+        return SimpleNamespace(returncode=code, stdout=out, stderr=err)
 
     monkeypatch.setattr(oc.process, "which", lambda name: "/usr/bin/opencode")
     monkeypatch.setattr(oc.subprocess, "run", fake_run)
+    monkeypatch.setattr(oc, "_facts", oc._CliFacts())
+    harness.oc = oc
+    return harness
 
-    backend = oc.OpenCodeBackend()
+
+_VERBOSE_LISTING = "opencode-go/deepseek-flash\n" '{\n  "name": "DeepSeek V4.1 Flash"\n}\n'
+
+_V2_LISTING = "lmstudio/openai/gpt-oss-20b\nopencode-go/deepseek-flash\n"
+
+_V2_API_MODELS = json.dumps(
+    {
+        "location": {"directory": "/home/someone"},
+        "data": [
+            {"id": "deepseek-flash", "modelID": "deepseek-flash",
+             "providerID": "opencode-go", "name": "DeepSeek V4.1 Flash"},
+            {"id": "openai/gpt-oss-20b", "modelID": "openai/gpt-oss-20b",
+             "providerID": "lmstudio", "name": "GPT OSS 20B"},
+        ],
+    }
+)
+
+
+def _opencode_v2(*, api_works: bool = True):
+    """OpenCode v2.2.4 as captured: `models` takes no flags and refuses the
+    whole command over either removed one; names live behind `api model.list`."""
+
+    def respond(argv):  # noqa: ANN001, ANN202
+        if argv[1] == "models":
+            removed = [flag for flag in argv[2:] if flag in ("--verbose", "--refresh")]
+            if removed:
+                lines = [f"  Unrecognized flag: {flag} in command opencode models"
+                         for flag in removed]
+                return 1, "", "\n".join(["ERRORS" if len(removed) > 1 else "ERROR", *lines])
+            return 0, _V2_LISTING, ""
+        if argv[1:] == ["api", "model.list"] and api_works:
+            return 0, _V2_API_MODELS, ""
+        return 1, "", "UnknownError: An error occurred in Effect.tryPromise"
+
+    return respond
+
+
+def test_opencode_ids_and_names_share_one_subprocess(opencode_models):
+    """`probe` asks for both; running `opencode models` twice would double the
+    slowest part of opening the settings page."""
+    opencode_models.respond = lambda argv: (0, _VERBOSE_LISTING, "")
+
+    backend = opencode_models.oc.OpenCodeBackend()
     assert backend.list_models() == ["opencode-go/deepseek-flash"]
     assert backend.model_names() == {"opencode-go/deepseek-flash": "DeepSeek V4.1 Flash"}
-    assert calls == [["opencode", "models", "--verbose"]]
+    assert opencode_models.calls == [["opencode", "models", "--verbose"]]
 
 
-def test_opencode_refresh_updates_the_cli_cache_once(monkeypatch):
+def test_opencode_refresh_updates_the_cli_cache_once(opencode_models):
     """`?refresh=1` must reach OpenCode's own models.dev cache - otherwise a
     just-released model stays invisible - and the ids/names pair must not run
     the (slow) refresh twice."""
-    import sourcework.backends.opencode as oc
+    opencode_models.respond = lambda argv: (0, _VERBOSE_LISTING, "")
 
-    calls = []
-
-    class _Done:
-        returncode = 0
-        stderr = ""
-        stdout = (
-            "opencode-go/deepseek-flash\n"
-            '{\n  "name": "DeepSeek V4.1 Flash"\n}\n'
-        )
-
-    def fake_run(argv, **kwargs):  # noqa: ANN001, ANN202
-        calls.append(argv)
-        return _Done()
-
-    monkeypatch.setattr(oc.process, "which", lambda name: "/usr/bin/opencode")
-    monkeypatch.setattr(oc.subprocess, "run", fake_run)
-
-    backend = oc.OpenCodeBackend()
+    backend = opencode_models.oc.OpenCodeBackend()
     backend.list_models(refresh=True)
     backend.model_names(refresh=True)
-    assert calls == [["opencode", "models", "--verbose", "--refresh"]]
+    assert opencode_models.calls == [["opencode", "models", "--verbose", "--refresh"]]
+
+
+def test_opencode_v2_still_lists_models_after_verbose_and_refresh_were_removed(
+    opencode_models,
+):
+    """OpenCode v2.2.4 refuses `opencode models` outright over `--verbose` or
+    `--refresh`. Sending them anyway, retry included, emptied the model picker
+    for everyone on opencode-cli; the names must come back from the API too."""
+    opencode_models.respond = _opencode_v2()
+
+    backend = opencode_models.oc.OpenCodeBackend()
+    assert backend.list_models(refresh=True) == [
+        "lmstudio/openai/gpt-oss-20b",
+        "opencode-go/deepseek-flash",
+    ]
+    assert backend.model_names(refresh=True) == {
+        "lmstudio/openai/gpt-oss-20b": "GPT OSS 20B",
+        "opencode-go/deepseek-flash": "DeepSeek V4.1 Flash",
+    }
+    assert opencode_models.calls == [
+        ["opencode", "models", "--verbose", "--refresh"],
+        ["opencode", "models"],
+        ["opencode", "api", "model.list"],
+    ]
+
+
+def test_opencode_does_not_resend_a_flag_the_cli_refused(opencode_models):
+    """`probe` builds a fresh backend per settings refresh. Relearning per
+    instance would pay a failing subprocess - and log its complaint - on every
+    page load, which is the log noise this was found by."""
+    opencode_models.respond = _opencode_v2()
+
+    opencode_models.oc.OpenCodeBackend().list_models()
+    opencode_models.calls.clear()
+    opencode_models.oc.OpenCodeBackend().list_models()
+    assert opencode_models.calls == [["opencode", "models"], ["opencode", "api", "model.list"]]
+
+
+def test_opencode_says_once_that_it_cannot_refresh_any_more(opencode_models, caplog):
+    """A refresh the CLI can no longer do must be reported rather than dropped
+    in silence - and once, not on every settings page load."""
+    opencode_models.respond = _opencode_v2()
+
+    with caplog.at_level("INFO", logger="sourcework.backends.opencode"):
+        for _ in range(3):
+            opencode_models.oc.OpenCodeBackend().list_models(refresh=True)
+    lost = [r for r in caplog.records
+            if r.levelname == "WARNING" and "--refresh" in r.getMessage()]
+    assert len(lost) == 1
+    # The flag's refusal itself is handled, not a failure to warn about.
+    assert not any("exited" in r.getMessage() for r in caplog.records)
+
+
+def test_opencode_says_once_when_display_names_are_lost(opencode_models, caplog):
+    """With no `--verbose` and no working API, the picker can only offer bare
+    ids. That must be said - once - and must not cost the ids themselves."""
+    opencode_models.respond = _opencode_v2(api_works=False)
+
+    with caplog.at_level("WARNING", logger="sourcework.backends.opencode"):
+        for _ in range(3):
+            backend = opencode_models.oc.OpenCodeBackend()
+            assert backend.list_models() == [
+                "lmstudio/openai/gpt-oss-20b",
+                "opencode-go/deepseek-flash",
+            ]
+            assert backend.model_names() == {}
+    lost = [r for r in caplog.records if "display names" in r.getMessage()]
+    assert len(lost) == 1
+
+
+def test_opencode_relearns_its_flags_when_the_binary_changes(opencode_models, monkeypatch):
+    """What one binary refused says nothing about its replacement: a downgrade
+    back to a CLI with `--verbose` must get its names back without a restart."""
+    opencode_models.respond = _opencode_v2()
+    opencode_models.oc.OpenCodeBackend().list_models()
+
+    monkeypatch.setattr(opencode_models.oc.process, "which", lambda name: "/opt/opencode")
+    opencode_models.respond = lambda argv: (0, _VERBOSE_LISTING, "")
+    opencode_models.calls.clear()
+    backend = opencode_models.oc.OpenCodeBackend()
+    assert backend.model_names() == {"opencode-go/deepseek-flash": "DeepSeek V4.1 Flash"}
+    assert opencode_models.calls == [["opencode", "models", "--verbose"]]
+
+
+def test_opencode_falls_back_to_the_plain_listing_when_verbose_fails_unnamed(opencode_models):
+    """An older CLI that rejects `--verbose` in words other than v2's must
+    still list its models, refresh included, as it did before."""
+
+    def respond(argv):  # noqa: ANN001, ANN202
+        if "--verbose" in argv:
+            return 1, "", "error: unknown option"
+        if argv[1] == "models":
+            return 0, "opencode/x\n", ""
+        return 1, "", "no such command: api"
+
+    opencode_models.respond = respond
+    assert opencode_models.oc.OpenCodeBackend().list_models(refresh=True) == ["opencode/x"]
+    assert opencode_models.calls[:2] == [
+        ["opencode", "models", "--verbose", "--refresh"],
+        ["opencode", "models", "--refresh"],
+    ]
+
+
+def test_opencode_lists_ids_whose_model_part_has_a_slash():
+    """A provider fronting other vendors' models lists
+    `lmstudio/openai/gpt-oss-20b`. A one-slash pattern dropped every such
+    model from the picker without a word."""
+    from sourcework.backends.opencode import _parse_plain_models
+
+    assert _parse_plain_models("lmstudio/openai/gpt-oss-20b\nanthropic/claude-opus-5-5\n") == [
+        "lmstudio/openai/gpt-oss-20b",
+        "anthropic/claude-opus-5-5",
+    ]
+
+
+def test_opencode_names_follow_the_listed_id_not_the_base_model():
+    """`modelID` drops variant suffixes, so `gpt-6.2-astra-fast` and
+    `gpt-6.2-astra` share one. Keyed on it, one model's name lands on the
+    other and the fast variant shows up unnamed."""
+    from sourcework.backends.opencode import _parse_api_models
+
+    names = _parse_api_models(json.dumps({"data": [
+        {"id": "gpt-6.2-astra-fast", "modelID": "gpt-6.2-astra",
+         "providerID": "openai", "name": "GPT-6.2 Astra Fast"},
+        {"id": "gpt-6.2-astra", "modelID": "gpt-6.2-astra",
+         "providerID": "openai", "name": "GPT-6.2 Astra"},
+    ]}))
+    assert names == {
+        "openai/gpt-6.2-astra-fast": "GPT-6.2 Astra Fast",
+        "openai/gpt-6.2-astra": "GPT-6.2 Astra",
+    }
 
 
 # ---------------------------------------------------------------------------

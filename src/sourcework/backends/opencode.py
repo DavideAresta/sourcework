@@ -25,6 +25,12 @@ The awkward parts, all of them load-bearing:
   can demote an account to a smaller model list mid-run, and the model that
   worked ten minutes ago starts returning "not supported". That is retried once
   on the provider default rather than failing the call.
+
+* **The model listing's flags drift between releases.** v2.2.4 removed
+  ``models --verbose`` and ``--refresh`` and refuses the whole command over
+  either, so a listing that asked for both got nothing at all. A flag the CLI
+  names as unrecognised is dropped and remembered; display names then come from
+  ``opencode api model.list``, and whatever cannot be recovered is said once.
 """
 
 from __future__ import annotations
@@ -32,8 +38,10 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import re
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sourcework.backends import process
@@ -80,7 +88,87 @@ must be that value alone.
 """
 
 
-_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+$")
+"""``provider/model``, where the model part may itself contain slashes: a
+provider that fronts other vendors' models lists ``lmstudio/openai/gpt-oss-20b``
+(OpenCode splits the provider off at the first slash). A single-slash pattern
+dropped those from the picker without a word."""
+
+_UNRECOGNIZED_FLAG = re.compile(r"Unrecognized flag:\s*(--[A-Za-z0-9][\w-]*)")
+"""How the CLI refuses a flag it does not have, captured from v2.2.4:
+``Unrecognized flag: --verbose in command opencode models``. Only flags named
+here are dropped and retried without: any other failure is not a flag problem,
+and retrying it with fewer flags would only hide it."""
+
+
+@dataclass
+class _CliFacts:
+    """What this process has learned about the installed ``opencode`` binary.
+
+    Module-level rather than per instance because ``probe`` builds a fresh
+    backend per call: kept per instance, every settings refresh would pay a
+    failing subprocess and log the same complaint again.
+    """
+
+    binary: str | None = None
+    """Path and mtime of the binary these facts describe. An upgrade or
+    downgrade replaces the file, and the facts are relearned rather than
+    carried over to a CLI that may accept the flags again."""
+    refused: set[str] = field(default_factory=set)
+    """``opencode models`` flags the binary rejected; no longer sent."""
+    reported: set[str] = field(default_factory=set)
+    """Lost capabilities already logged, so each is said once, not per call."""
+
+
+_facts = _CliFacts()
+
+
+def _current_facts() -> _CliFacts:
+    global _facts
+    path = process.which("opencode") or ""
+    binary = path
+    with contextlib.suppress(OSError):
+        binary = f"{path}@{os.stat(path).st_mtime_ns}"
+    if _facts.binary != binary:
+        _facts = _CliFacts(binary=binary)
+    return _facts
+
+
+def _report_lost(capability: str, message: str, *args: object) -> None:
+    """Warn that the installed CLI cannot do ``capability`` - once per binary."""
+    facts = _current_facts()
+    if capability in facts.reported:
+        return
+    facts.reported.add(capability)
+    logger.warning(message, *args)
+
+
+def _parse_plain_models(text: str) -> list[str]:
+    """Bare ``opencode models`` -> ids, one ``provider/model`` per line."""
+    return [line.strip() for line in text.splitlines() if _MODEL_ID.match(line.strip())]
+
+
+def _parse_api_models(text: str) -> dict[str, str]:
+    """``opencode api model.list`` -> ``{id: display name}``.
+
+    Where v2 put the display name once ``models --verbose`` was gone. Keyed on
+    ``providerID/id``: ``id`` is what ``opencode models`` prints and ``-m``
+    takes, while ``modelID`` drops variant suffixes (``gpt-6.2-astra-fast`` has
+    ``modelID`` ``gpt-6.2-astra``) and would put one name on two models.
+    """
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {}
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    names: dict[str, str] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        provider, model, name = row.get("providerID"), row.get("id"), row.get("name")
+        if all(isinstance(v, str) and v.strip() for v in (provider, model, name)):
+            names[f"{provider}/{model}"] = name.strip()
+    return names
 
 
 def _parse_verbose_models(text: str) -> tuple[list[str], dict[str, str]]:
@@ -147,19 +235,41 @@ class OpenCodeBackend(LLMBackend):
     def available(self) -> bool:
         return process.which("opencode") is not None
 
-    def _run_models(self, *extra: str) -> str | None:
-        if not self.available():
-            return None
+    def _opencode(self, *args: str) -> subprocess.CompletedProcess[str] | None:
         try:
-            completed = subprocess.run(  # noqa: S603
-                ["opencode", "models", *extra],
+            return subprocess.run(  # noqa: S603
+                ["opencode", *args],
                 capture_output=True,
                 text=True,
                 timeout=60,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            logger.warning("opencode models failed: %s", exc)
+            logger.warning("opencode %s failed: %s", " ".join(args), exc)
+            return None
+
+    def _run_models(self, *flags: str) -> str | None:
+        """``opencode models`` with whichever of ``flags`` the installed CLI takes.
+
+        A flag the CLI names as unrecognised is remembered and the listing is
+        retried once without it: an optional flag must not cost the whole list,
+        and once known refused it is not sent again, so the failing first call
+        is paid once per binary rather than on every settings refresh.
+        """
+        if not self.available():
+            return None
+        facts = _current_facts()
+        wanted = [flag for flag in flags if flag not in facts.refused]
+        completed = self._opencode("models", *wanted)
+        if completed is not None and completed.returncode != 0:
+            refused = set(_UNRECOGNIZED_FLAG.findall(completed.stderr or "")) & set(wanted)
+            if refused:
+                facts.refused |= refused
+                logger.info("opencode models does not accept %s - listing without %s from now on",
+                            ", ".join(sorted(refused)), "it" if len(refused) == 1 else "them")
+                wanted = [flag for flag in wanted if flag not in refused]
+                completed = self._opencode("models", *wanted)
+        if completed is None:
             return None
         if completed.returncode != 0:
             logger.warning("opencode models exited %d: %s", completed.returncode,
@@ -167,33 +277,65 @@ class OpenCodeBackend(LLMBackend):
             return None
         return completed.stdout
 
+    def _api_names(self, ids: list[str]) -> dict[str, str]:
+        """Display names from OpenCode's API, for a listing that carries none."""
+        completed = self._opencode("api", "model.list")
+        if completed is None:
+            why = "could not run"
+        elif completed.returncode != 0:
+            why = f"exited {completed.returncode}: {(completed.stderr or '').strip()[:200]}"
+        else:
+            why = "named none of the listed models"
+        listed = set(ids)
+        names = {
+            model: name
+            for model, name in _parse_api_models(completed.stdout if completed else "").items()
+            if model in listed
+        }
+        if not names:
+            _report_lost(
+                "names",
+                "opencode exposes no model display names here (`opencode api model.list` %s)"
+                " - models are offered by bare id only, such as %s",
+                why,
+                ids[0],
+            )
+        return names
+
     def _discover(self, *, refresh: bool = False) -> tuple[list[str], dict[str, str]]:
         # A refresh is honoured once per instance; the second half of the
         # (ids, names) pair reuses the result rather than re-running the CLI.
         if self._catalog is not None and not (refresh and not self._refreshed):
             return self._catalog
         self._catalog = ([], {})
-        extra = ["--refresh"] if refresh else []
         # --verbose carries the display name ("DeepSeek V4.1 Flash") beside the
         # id; without it the picker can only offer `opencode-go/deepseek-flash`,
         # which the person looking for that model has no way to recognise.
         # --refresh updates OpenCode's own models.dev cache, which is otherwise
         # what makes a just-released model invisible.
+        extra = ["--refresh"] if refresh else []
         text = self._run_models("--verbose", *extra)
         self._refreshed = self._refreshed or refresh
-        if text is not None:
-            self._catalog = _parse_verbose_models(text)
-        if not self._catalog[0]:
-            # A CLI too old for --verbose, or an output shape that changed:
-            # fall back to the plain, id-only listing.
-            text = self._run_models(*extra)
-            if text is not None:
-                ids = [
-                    line.strip()
-                    for line in text.splitlines()
-                    if _MODEL_ID.match(line.strip())
-                ]
-                self._catalog = (ids, {})
+        if refresh and "--refresh" in _current_facts().refused:
+            _report_lost(
+                "refresh",
+                "opencode models no longer accepts --refresh - a refresh asked for here cannot"
+                " update OpenCode's models.dev cache, so a model newer than that cache stays"
+                " unlisted until OpenCode updates it",
+            )
+        ids, names = _parse_verbose_models(text or "")
+        if not ids:
+            # Not --verbose output: the flag was refused (v2.2.4), or a CLI too
+            # old for it ignored it. Either way the same text still lists the
+            # ids one per line - only the names are missing.
+            ids = _parse_plain_models(text or "")
+            if not ids and "--verbose" not in _current_facts().refused:
+                # --verbose failed for a reason the CLI did not name as a flag
+                # (an older CLI's wording), or printed a shape neither parser
+                # reads: fall back to the plain, id-only listing.
+                ids = _parse_plain_models(self._run_models(*extra) or "")
+            names = self._api_names(ids) if ids else {}
+        self._catalog = (ids, names)
         return self._catalog
 
     def list_models(self, *, refresh: bool = False) -> list[str]:
