@@ -103,6 +103,11 @@ def test_no_new_file_carries_the_version_without_the_bumper_knowing():
         "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
         # Tests quote versions on purpose; they are not shipped artifacts.
         "tests",
+        # Gitignored, and where Claude Code puts its git worktrees: each one is a
+        # full checkout of this repo, so once one is at the current version every
+        # versioned file in it reads as "unknown" and the suite fails on a local
+        # machine while CI, which has no such folder, stays green.
+        ".claude",
     }
     suffixes = {".py", ".md", ".json", ".toml", ".lock", ".rs", ".yml", ".yaml"}
 
