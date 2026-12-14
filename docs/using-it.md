@@ -94,8 +94,16 @@ A PRD is never finished on the first pass — it ends by telling you what it
 could not determine. The **Refine** tab on a finished run is where you answer
 that:
 
-- **Open questions** get an answer box each. Your answer becomes a new source,
-  so the requirement it justifies can *cite* it like any other evidence.
+- **Open questions** each come with two to four suggested answers. Pick one
+  with a click, choose *Write my own answer* for a free-text box, or leave the
+  question open. Whatever you choose becomes a new source attributed to you, so
+  the requirement it justifies can *cite* it like any other evidence.
+  Suggestions are options for you to decide, not findings: a suggestion shows
+  the evidence that put it on the table (source and location, quote on hover)
+  when there is some, and a picked one is recorded as *suggested option chosen*
+  in the PRD's source list. A question with no suggestions (a run from before
+  they existed, or one only you can answer, such as who owns a budget) gets a
+  plain answer box and says so.
 - **New requirements and decisions** as free text, one per line.
 - **New documents, transcripts or images** — a follow-up meeting, an addendum.
 

@@ -68,3 +68,30 @@ def test_the_code_merge_keeps_questions_from_every_slice_deduplicated():
     decision = _merge_in_code(_keyed(drafts), drafts, why="x")
 
     assert [q.question for q in decision.open_questions] == ["which carrier?"]
+
+
+def test_the_code_merge_pools_the_options_of_questions_it_folds():
+    """When the merge model is unavailable the code path folds identical
+    questions. Keeping only the first one's options would throw away choices
+    another slice offered for the very same decision."""
+    from sourcework.agents.requirements.agent import (
+        DraftSuggestion,
+        _apply_merge,
+        _keyed,
+        _merge_in_code,
+    )
+
+    drafts = [_draft("a", question="which carrier?"), _draft("b", question="Which  carrier?")]
+    drafts[0].open_questions[0].suggested_answers = [DraftSuggestion(answer="DHL")]
+    drafts[1].open_questions[0].suggested_answers = [
+        DraftSuggestion(answer="dhl"), DraftSuggestion(answer="UPS"),
+    ]
+    drafts[1].open_questions[0].blocking = True
+    keyed = _keyed(drafts)
+
+    merged = _apply_merge(keyed, drafts, _merge_in_code(keyed, drafts, why="x"))
+
+    assert len(merged.open_questions) == 1
+    assert [o.answer for o in merged.open_questions[0].suggested_answers] == ["DHL", "UPS"]
+    # Either slice calling it blocking is enough; under-reporting a blocker is worse.
+    assert merged.open_questions[0].blocking is True

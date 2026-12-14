@@ -36,6 +36,7 @@ from sourcework.models import (
     Requirement,
     RequirementSet,
     SourceRef,
+    SuggestedAnswer,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,11 +92,55 @@ class DraftConflict(BaseModel):
     resolution_hint: str | None = None
 
 
+MAX_SUGGESTED_ANSWERS = 4
+"""Options kept per open question. Past four the list stops being a choice and
+becomes a second document to read; extra ones are dropped, and logged."""
+
+
+class DraftSuggestion(BaseModel):
+    answer: str = Field(
+        description=(
+            "A short, self-contained statement that would settle the question if "
+            "the requester chose it, e.g. 'Marketplace returns are in scope for "
+            "phase 1'."
+        )
+    )
+    rationale: str | None = Field(
+        default=None, description="One clause on why this option is on the table."
+    )
+    evidence_ids: list[str] = Field(
+        default_factory=list,
+        description="Evidence that points at this option, if any. Exact ids only.",
+    )
+
+
 class DraftQuestion(BaseModel):
     question: str
     why_it_matters: str | None = None
     blocking: bool = False
     evidence_ids: list[str] = Field(default_factory=list)
+    suggested_answers: list[DraftSuggestion] = Field(
+        default_factory=list,
+        description=(
+            "Two to four distinct answers the requester is most likely choosing "
+            "between. Options for them to decide, not findings."
+        ),
+    )
+
+
+class MergedQuestion(DraftQuestion):
+    """A question the merge pass keeps, and which slice questions it came from.
+
+    The merge never sees the evidence, so it cannot write citations - and asking
+    it to transcribe each slice's suggested answers back is asking it to drop
+    some, the same reason requirement merges are applied in code. ``keys`` lets
+    :func:`_apply_merge` carry both over from the questions it consolidates.
+    """
+
+    keys: list[str] = Field(
+        default_factory=list,
+        description="The Q-xxx keys this question carries forward or folds together.",
+    )
 
 
 class RequirementDraft(BaseModel):
@@ -132,7 +177,7 @@ class MergeDecision(BaseModel):
     summary: str = ""
     duplicates: list[MergeGroup] = Field(default_factory=list)
     conflicts: list[KeyedConflict] = Field(default_factory=list)
-    open_questions: list[DraftQuestion] = Field(default_factory=list)
+    open_questions: list[MergedQuestion] = Field(default_factory=list)
     glossary: dict[str, str] = Field(default_factory=dict)
 
 
@@ -217,6 +262,16 @@ class RequirementsExecutor(SkillExecutor):
         dropped = sum(1 for r in result.requirements if r.derived and not r.source_refs)
         if dropped:
             await progress(f"{dropped} requirement(s) had no valid citation and were marked derived")
+        # Said rather than left for the Refine panel to discover: a question
+        # with no options still works (it is answered in free text), but a model
+        # that has stopped offering them should be visible in the run's log.
+        bare = sum(1 for q in result.open_questions if not q.suggested_answers)
+        if bare:
+            logger.info("%d open question(s) have no suggested answers", bare)
+            await progress(
+                f"{bare} of {len(result.open_questions)} open question(s) came with no "
+                "suggested answers; they will be answered in free text"
+            )
         if req.prior:
             kept = {r.id for r in result.requirements} & {r.id for r in req.prior.requirements}
             await progress(
@@ -416,6 +471,20 @@ def _keyed(drafts: list[RequirementDraft]) -> dict[str, DraftRequirement]:
     }
 
 
+def _keyed_questions(drafts: list[RequirementDraft]) -> dict[str, DraftQuestion]:
+    """Every slice's open question under a stable Q-xxx key, in slice order.
+
+    The one numbering both the merge prompt and :func:`_apply_merge` use, so a
+    key the model names is the question it was shown.
+    """
+    return {
+        f"Q-{index:03d}": question
+        for index, question in enumerate(
+            (q for draft in drafts for q in draft.open_questions), start=1
+        )
+    }
+
+
 def _render_for_merge(
     keyed: dict[str, DraftRequirement], drafts: list[RequirementDraft]
 ) -> str:
@@ -432,13 +501,17 @@ def _render_for_merge(
         if item.acceptance_criteria:
             lines.append("  criteria: " + " | ".join(item.acceptance_criteria[:4]))
 
-    questions = [q for draft in drafts for q in draft.open_questions]
+    questions = _keyed_questions(drafts)
     if questions:
         lines.append("\nOPEN QUESTIONS RAISED:")
-        lines += [
-            f"Q-{i:03d} {q.question}" + (f" (why: {q.why_it_matters})" if q.why_it_matters else "")
-            for i, q in enumerate(questions, start=1)
-        ]
+        for key, q in questions.items():
+            lines.append(
+                f"{key} {q.question}" + (f" (why: {q.why_it_matters})" if q.why_it_matters else "")
+            )
+            # Shown so the merge can tell which questions are the same decision;
+            # carried over in code from `keys`, so it need not copy them back.
+            if q.suggested_answers:
+                lines.append("  options: " + " | ".join(s.answer for s in q.suggested_answers))
 
     glossary = {term: d for draft in drafts for term, d in draft.glossary.items()}
     if glossary:
@@ -479,14 +552,25 @@ def _merge_in_code(
         if len(keys) > 1
     ]
 
-    questions: list[DraftQuestion] = []
-    seen: set[str] = set()
-    for draft in drafts:
-        for question in draft.open_questions:
-            fingerprint = " ".join(question.question.split()).casefold()
-            if fingerprint not in seen:
-                seen.add(fingerprint)
-                questions.append(question)
+    # Keyed like the model's answer would be, so the same `_apply_merge` code
+    # pools the duplicates' citations and suggested answers on both paths.
+    by_fingerprint: dict[str, MergedQuestion] = {}
+    for key, question in _keyed_questions(drafts).items():
+        fingerprint = " ".join(question.question.split()).casefold()
+        if fingerprint in by_fingerprint:
+            kept = by_fingerprint[fingerprint]
+            kept.keys.append(key)
+            # Either slice saying it blocks is enough: nothing here can judge
+            # which of them was wrong, and under-reporting a blocker is worse.
+            kept.blocking = kept.blocking or question.blocking
+        else:
+            by_fingerprint[fingerprint] = MergedQuestion(
+                question=question.question,
+                why_it_matters=question.why_it_matters,
+                blocking=question.blocking,
+                keys=[key],
+            )
+    questions = list(by_fingerprint.values())
 
     folded = sum(len(g.keys) - 1 for g in duplicates)
     return MergeDecision(
@@ -586,9 +670,56 @@ def _apply_merge(
         conflicts=conflicts,
         # The merge pass sees every slice's questions and decides which survive;
         # a per-slice question answered by another slice must not come through.
-        open_questions=decision.open_questions,
+        open_questions=_carry_questions(decision.open_questions, _keyed_questions(drafts)),
         glossary=glossary,
     )
+
+
+def _carry_questions(
+    merged: list[MergedQuestion], slices: dict[str, DraftQuestion]
+) -> list[DraftQuestion]:
+    """The merge's questions, with what it could not write filled in from ``keys``.
+
+    Citations come only from the slice questions: the merge never saw an
+    evidence id, so any it emits were guessed. Suggested answers come from the
+    slices unless the merge reworded them, which it may need to when it folds
+    two questions into one; where it did not, the slices' options are pooled,
+    first wording wins.
+
+    A question with no keys is matched to a slice question by its text, so a
+    merge that forgot to say where a question came from loses nothing when it
+    kept the wording.
+    """
+    by_text = {" ".join(q.question.split()).casefold(): k for k, q in slices.items()}
+    carried: list[DraftQuestion] = []
+    for question in merged:
+        keys = question.keys or [
+            k for k in [by_text.get(" ".join(question.question.split()).casefold())] if k
+        ]
+        sources = [slices[k] for k in keys if k in slices]
+        unknown = [k for k in keys if k not in slices]
+        if unknown:
+            logger.warning("merge named unknown question keys %s; ignored", unknown)
+        evidence_ids = list(dict.fromkeys(e for s in sources for e in s.evidence_ids))
+        suggestions = question.suggested_answers
+        if not suggestions:
+            seen: set[str] = set()
+            suggestions = []
+            for option in (o for s in sources for o in s.suggested_answers):
+                fingerprint = " ".join(option.answer.split()).casefold()
+                if fingerprint and fingerprint not in seen:
+                    seen.add(fingerprint)
+                    suggestions.append(option)
+        carried.append(
+            DraftQuestion(
+                question=question.question,
+                why_it_matters=question.why_it_matters,
+                blocking=question.blocking,
+                evidence_ids=evidence_ids,
+                suggested_answers=suggestions,
+            )
+        )
+    return carried
 
 
 _TSHIRT_ORDER = ["S", "M", "L", "XL"]
@@ -826,6 +957,7 @@ def _materialise(
                 for e in q.evidence_ids
                 if e in by_id
             ],
+            suggested_answers=_suggestions(q, by_id),
         )
         for q in draft.open_questions
     ]
@@ -839,6 +971,51 @@ def _materialise(
         or f"{len(requirements)} requirement(s), {len(conflicts)} conflict(s), "
         f"{len(questions)} open question(s).",
     )
+
+
+def _suggestions(question: DraftQuestion, by_id: dict[str, Evidence]) -> list[SuggestedAnswer]:
+    """A question's suggested answers, deduplicated, capped and with real citations.
+
+    The labelling, not the citation, is what keeps a picked suggestion honest:
+    a refinement answer re-enters the pipeline as a new source attributed to
+    the requester who chose it, never as anything the original sources said,
+    so a suggestion with no citation is still a fair option to offer. The
+    citations are there to help that person decide, and the rule for them is
+    the one requirements follow - an invented or unlocatable id is dropped,
+    because a citation the reader cannot go and check is worse than none.
+    """
+    kept: list[SuggestedAnswer] = []
+    seen: set[str] = set()
+    for option in question.suggested_answers:
+        answer = option.answer.strip()
+        fingerprint = " ".join(answer.split()).casefold()
+        if not fingerprint or fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        refs: list[SourceRef] = []
+        for ev_id in option.evidence_ids:
+            evidence = by_id.get(ev_id)
+            if evidence is None or not (evidence.locator or "").strip():
+                logger.warning(
+                    "dropping invented or unlocatable citation %r on a suggested answer to %r",
+                    ev_id, question.question,
+                )
+                continue
+            refs.append(
+                SourceRef(
+                    evidence_id=evidence.id,
+                    source_id=evidence.source_id,
+                    locator=evidence.locator,
+                    quote=evidence.text[:400],
+                )
+            )
+        kept.append(SuggestedAnswer(answer=answer, rationale=option.rationale, source_refs=refs))
+    if len(kept) > MAX_SUGGESTED_ANSWERS:
+        logger.warning(
+            "keeping %d of %d suggested answers to %r",
+            MAX_SUGGESTED_ANSWERS, len(kept), question.question,
+        )
+    return kept[:MAX_SUGGESTED_ANSWERS]
 
 
 def _enum(enum_cls, value: str, default):  # noqa: ANN001, ANN202
@@ -894,7 +1071,24 @@ def _stub_requirements(user: str) -> dict[str, Any]:
             }
             for i, ev in enumerate(ids[:25])
         ],
-        "open_questions": [{"question": "Stub mode was used; no real analysis happened."}],
+        "open_questions": [
+            {
+                "question": "Stub mode was used; no real analysis happened.",
+                # Options citing the first evidence id, so the demo and the
+                # suite exercise the same validation a real answer goes through.
+                "suggested_answers": [
+                    {
+                        "answer": "Re-run with a real model backend before relying on this PRD.",
+                        "rationale": "[stub] the requirements above were not analysed.",
+                        "evidence_ids": ids[:1],
+                    },
+                    {
+                        "answer": "Keep this stub output as a wiring check only.",
+                        "rationale": "[stub] useful for testing the pipeline end to end.",
+                    },
+                ],
+            }
+        ],
         "glossary": {},
     }
 

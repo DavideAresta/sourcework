@@ -9,6 +9,7 @@ from sourcework.agents.requirements.agent import (
     DraftRequirement,
     KeyedConflict,
     MergeDecision,
+    MergedQuestion,
     MergeGroup,
     RequirementDraft,
     _apply_merge,
@@ -706,7 +707,7 @@ class TestMerge:
         merged = _apply_merge(
             _keyed(drafts),
             drafts,
-            MergeDecision(open_questions=[DraftQuestion(question="Still open", blocking=True)]),
+            MergeDecision(open_questions=[MergedQuestion(question="Still open", blocking=True)]),
         )
         assert [q.question for q in merged.open_questions] == ["Still open"]
 
@@ -769,3 +770,153 @@ def test_a_failed_extraction_is_not_reported_as_an_empty_document():
     assert _extraction_failed(died) is True
     assert _extraction_failed(quiet) is False, "a real document warning is not a failure"
     assert _extraction_failed(silent) is False
+
+
+# ---------------------------------------------------------------------------
+# Suggested answers to open questions
+# ---------------------------------------------------------------------------
+
+
+def _question_with(*options, question: str = "Which carrier?") -> RequirementDraft:
+    from sourcework.agents.requirements.agent import DraftSuggestion
+
+    return RequirementDraft(
+        open_questions=[
+            DraftQuestion(
+                question=question,
+                suggested_answers=[
+                    DraftSuggestion(answer=a, evidence_ids=list(ids)) for a, *ids in options
+                ],
+            )
+        ]
+    )
+
+
+def test_a_suggested_answer_keeps_only_citations_a_reader_can_check():
+    """An option cites what put it on the table so the person deciding can go
+    and look. If an invented or unlocatable id survived, the Refine panel would
+    show a quote under an option that no source contains - the exact
+    unsupported claim the citation rule exists to stop."""
+    unlocatable = Evidence(id="ev-2", source_id="src-1", modality=Modality.DOCUMENT, text="x")
+    draft = _question_with(("DHL", "ev-1", "ev-ghost", "ev-2"))
+
+    option = _materialise(draft, {"ev-1": _ev("ev-1"), "ev-2": unlocatable}).open_questions[0]
+    refs = option.suggested_answers[0].source_refs
+
+    assert [r.evidence_id for r in refs] == ["ev-1"]
+    assert refs[0].locator == "p.1" and refs[0].quote == "claim ev-1"
+
+
+def test_suggested_answers_are_deduplicated_and_capped_and_the_cap_is_logged(caplog):
+    """Past four the list stops being a one-click choice. Dropping the extras is
+    fine; dropping them without a word is the quiet degradation this project
+    treats as a defect."""
+    draft = _question_with(("DHL",), (" dhl ",), ("UPS",), ("FedEx",), ("GLS",), ("Royal Mail",), ("",))
+
+    with caplog.at_level("WARNING"):
+        options = _materialise(draft, {}).open_questions[0].suggested_answers
+
+    assert [o.answer for o in options] == ["DHL", "UPS", "FedEx", "GLS"]
+    assert "keeping 4 of 5 suggested answers" in caplog.text
+
+
+def test_the_merge_carries_each_questions_options_and_citations_from_its_keys():
+    """The merge pass never sees an evidence id, and asking it to copy every
+    slice's options back is asking it to drop some. Without carrying them in
+    code, any run large enough to be sliced - two RFP-sized PDFs - would reach
+    the Refine panel with no suggestions at all."""
+    from sourcework.agents.requirements.agent import DraftSuggestion
+
+    first = _question_with(("DHL", "ev-1"), question="Which carrier?")
+    first.open_questions[0].evidence_ids = ["ev-1"]
+    second = _question_with(("dhl",), ("UPS", "ev-2"), question="Which shipping carrier?")
+    drafts = [first, second]
+    decision = MergeDecision(
+        open_questions=[
+            MergedQuestion(
+                question="Which carrier ships returns?",
+                keys=["Q-001", "Q-002"],
+                blocking=True,
+                evidence_ids=["ev-guessed"],
+            )
+        ]
+    )
+
+    question = _apply_merge(_keyed(drafts), drafts, decision).open_questions[0]
+
+    assert question.question == "Which carrier ships returns?" and question.blocking
+    assert [o.answer for o in question.suggested_answers] == ["DHL", "UPS"]
+    assert [o.evidence_ids for o in question.suggested_answers] == [["ev-1"], ["ev-2"]]
+    # Citations come from the slices; the merge never saw an id to cite.
+    assert question.evidence_ids == ["ev-1"]
+
+    reworded = MergeDecision(
+        open_questions=[
+            MergedQuestion(
+                question="Which carrier?",
+                keys=["Q-001", "Q-002"],
+                suggested_answers=[DraftSuggestion(answer="DHL for parcels, UPS for freight")],
+            )
+        ]
+    )
+    folded = _apply_merge(_keyed(drafts), drafts, reworded).open_questions[0]
+    assert [o.answer for o in folded.suggested_answers] == ["DHL for parcels, UPS for freight"]
+
+
+def test_a_merged_question_with_no_keys_still_finds_its_options_by_wording():
+    """`keys` is one more thing the model can forget. Where it kept the slice's
+    wording, the options are recoverable, so losing them would be a choice."""
+    drafts = [_question_with(("DHL",), ("UPS",), question="Which carrier?")]
+    decision = MergeDecision(open_questions=[MergedQuestion(question="which  carrier?")])
+
+    question = _apply_merge(_keyed(drafts), drafts, decision).open_questions[0]
+
+    assert [o.answer for o in question.suggested_answers] == ["DHL", "UPS"]
+
+
+def test_the_stub_offers_options_that_pass_the_same_citation_check():
+    """Stub mode is what CI and `make demo` run. If its options were shaped
+    differently from a real model's, the demo would stop exercising the path a
+    real refinement takes - and the Refine panel would only ever be tested with
+    empty suggestion lists."""
+    from sourcework.agents.requirements.agent import _stub_requirements
+
+    draft = RequirementDraft.model_validate(_stub_requirements("[id=ev-0a1b2c3d4e5f; source=x]\nclaim"))
+    evidence = _ev("ev-0a1b2c3d4e5f")
+
+    question = _materialise(draft, {evidence.id: evidence}).open_questions[0]
+
+    assert 2 <= len(question.suggested_answers) <= 4
+    assert [r.evidence_id for r in question.suggested_answers[0].source_refs] == [evidence.id]
+
+
+async def test_a_question_that_arrives_without_options_is_reported_in_the_run_log(monkeypatch):
+    """A question with no options still works - it is answered in free text -
+    but a model that has quietly stopped offering them should show up in the
+    run's narration rather than be discovered one empty panel at a time."""
+    from sourcework.agents.requirements.agent import DraftSuggestion, RequirementsExecutor
+
+    draft = RequirementDraft(
+        requirements=[DraftRequirement(title="A", statement="s", evidence_ids=["ev-1"])],
+        open_questions=[
+            DraftQuestion(question="Who owns the budget?"),
+            DraftQuestion(question="Which carrier?",
+                          suggested_answers=[DraftSuggestion(answer="DHL")]),
+        ],
+    )
+    executor = RequirementsExecutor()
+
+    async def structured(*_args, **_kwargs):
+        return draft
+
+    monkeypatch.setattr(executor.llm, "structured", structured)
+    said: list[str] = []
+
+    async def progress(message: str) -> None:
+        said.append(message)
+
+    await executor.analyse_requirements(
+        {"title": "T", "evidence": [_ev("ev-1").model_dump(mode="json")]}, progress
+    )
+
+    assert any("1 of 2 open question(s) came with no suggested answers" in m for m in said)

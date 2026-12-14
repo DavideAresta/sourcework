@@ -1160,6 +1160,80 @@ def test_a_refinement_inherits_the_parents_model_choice(client: TestClient, pare
     assert child["request"]["llm"]["backend"] == "opencode-cli"
 
 
+def _offer_options(tmp_path: Path, run_id: str, *options: str) -> None:
+    """Give the parent's open question suggested answers, as a current run has."""
+    store = RunStore(tmp_path / "sourcework-ui.db")
+    try:
+        run = asyncio.run(store.get(run_id))
+        question = run.result["prd"]["requirements"]["open_questions"][0]
+        question["suggested_answers"] = [{"answer": a} for a in options]
+        asyncio.run(store.save(run))
+    finally:
+        store.close()
+
+
+def _answer_source(client: TestClient, parent: str, answer: str) -> dict:
+    response = client.post(
+        f"/api/runs/{parent}/refine",
+        data={"request": json.dumps({
+            "answers": [{"question": "Are marketplace returns in scope?", "answer": answer}],
+        })},
+    )
+    assert response.status_code == 200, response.text
+    child = client.get(f"/api/runs/{response.json()['id']}").json()
+    return next(i for i in child["request"]["inputs"] if i["uri"] == "inline:answer")
+
+
+def test_a_picked_suggestion_is_recorded_as_the_requesters_choice(
+    client: TestClient, parent: str, tmp_path: Path
+):
+    """A suggestion is the model's wording, and one click turns it into
+    evidence. The source it becomes must say a person chose it from the
+    analyst's options - otherwise the PRD's source list presents a model's
+    proposal as something the requester wrote, and nothing in the audit trail
+    can tell the two apart."""
+    _offer_options(tmp_path, parent, "Yes, in scope for phase 1.", "No, phase 2.")
+
+    # Normalised the way the panel compares: whitespace and case only.
+    source = _answer_source(client, parent, "  yes, in scope for  phase 1. ")
+
+    assert source["title"] == "Answer to an open question (suggested option chosen)"
+    assert "chosen from the answers the analyst suggested" in source["notes"]
+    # Still the self-contained statement the extractor needs.
+    assert "Are marketplace returns in scope?" in source["text"]
+
+
+def test_typed_answers_and_answers_to_older_runs_stay_the_requesters_own_words(
+    client: TestClient, parent: str, tmp_path: Path
+):
+    """The flag is worked out on the server from what was offered, never taken
+    from the caller: a typed answer that merely resembles an option, and any
+    answer to a run stored before suggestions existed, must not be labelled as
+    a picked suggestion."""
+    # The fixture's question has no `suggested_answers` key at all - an older run.
+    older = _answer_source(client, parent, "Yes, in scope for phase 1.")
+    assert older["title"] == "Answer to an open question"
+
+    _offer_options(tmp_path, parent, "Yes, in scope for phase 1.")
+    typed = _answer_source(client, parent, "Yes, in scope for phase 1, sellers only.")
+    assert typed["title"] == "Answer to an open question"
+    assert "suggested" not in typed["notes"]
+
+
+def test_the_refine_panel_reads_suggestions_by_the_names_the_model_uses():
+    """The panel is plain JS with no schema of its own. A renamed field would
+    not throw; every question would just render as a bare text box, which is
+    exactly the "no suggestions" fallback - silent, and indistinguishable from a
+    model that offered none."""
+    from sourcework.models import OpenQuestion, SuggestedAnswer
+
+    refine = (STATIC_JS / "refine.js").read_text(encoding="utf-8")
+    assert "suggested_answers" in OpenQuestion.model_fields
+    for name in ("suggested_answers", "answer", "rationale", "source_refs"):
+        assert f".{name}" in refine, name
+    assert {"answer", "rationale", "source_refs"} <= set(SuggestedAnswer.model_fields)
+
+
 # ---------------------------------------------------------------------------
 # Dashboard
 # ---------------------------------------------------------------------------

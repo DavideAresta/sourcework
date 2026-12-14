@@ -22,7 +22,12 @@ Do four things:
 
 3. **Settle the open questions.** Drop any that another pass's requirements
    answer. Keep the rest, and mark blocking the ones the team cannot build
-   without. Rewrite them so they read as one list rather than several.
+   without. Rewrite them so they read as one list rather than several. For
+   each question you keep, list in `keys` the Q-xxx it carries forward - more
+   than one where you fold several into one. Their suggested answers and
+   citations are carried over from those keys, so leave `suggested_answers`
+   and `evidence_ids` empty unless folding questions together means the
+   options must be reworded.
 
 4. **Merge the glossary**, preferring the clearer definition where two passes
    defined the same term.

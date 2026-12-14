@@ -13,11 +13,18 @@ import * as drafts from './drafts.js';
 
 const TEMPLATES = ['standard', 'lean', 'technical', 'discovery'];
 
+// Whitespace and case only - the comparison the server makes when it records
+// whether an answer was one of the options it offered.
+const normalise = (text) => String(text ?? '').split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+
 export function refineTab(run, onStarted) {
   const prd = run.result?.prd ?? {};
   const questions = prd.requirements?.open_questions ?? [];
   const conflicts = prd.requirements?.conflicts ?? [];
+  const sourceTitles = new Map((prd.sources ?? []).map((s) => [s.id, s.title]));
   const files = [];
+  // index -> { question, fields, value(), reset() }: a question is a text box,
+  // or a set of options plus one, and everything below asks it the same way.
   const answers = new Map();
 
   // Restored before any control is built, so every field can seed itself from
@@ -31,33 +38,122 @@ export function refineTab(run, onStarted) {
   const qCard = el('div', { class: 'card' },
     el('h3', { style: 'margin-top:0' }, `Open questions (${questions.length})`));
 
+  const offered = (q) => (q.suggested_answers ?? []).filter((s) => (s.answer ?? '').trim());
+  const anyOffered = questions.some((q) => offered(q).length);
+
   if (!questions.length) {
     qCard.append(el('div', { class: 'muted small' },
       'The previous version left nothing open. You can still add material below.'));
   } else {
     qCard.append(el('div', { class: 'muted small', style: 'margin-bottom:12px' },
-      'An answer becomes a new source, cited like any other evidence. Leave one blank to keep it open.'));
-    for (const [index, q] of questions.entries()) {
-      const box = el('textarea', {
-        placeholder: 'Yes — decided at the steering group on 12 April, in scope for phase 1.',
-        rows: '2',
-      });
-      // Keyed by the question text, not its position: a refinement can reorder
-      // or resolve questions, and an index-keyed draft would then reappear
-      // under the wrong one.
-      box.value = draft.answers?.[q.question] ?? '';
-      answers.set(index, { question: q.question, input: box });
-      qCard.append(
-        el('div', { style: 'margin-bottom:14px' },
-          el('div', { style: 'display:flex;gap:8px;align-items:baseline;margin-bottom:4px' },
-            q.blocking ? el('span', { class: 'pill err' }, 'blocking') : el('span', { class: 'pill' }, 'open'),
-            el('b', {}, q.question)),
-          q.why_it_matters ? el('div', { class: 'muted small', style: 'margin-bottom:5px' }, q.why_it_matters) : null,
-          box),
-      );
+      anyOffered
+        ? 'Pick a suggested answer or write your own. The suggestions are options for you to '
+          + 'decide, not findings: whichever you choose becomes a new source attributed to you, '
+          + 'cited like any other evidence. Leave a question open to keep it open.'
+        : 'An answer becomes a new source, cited like any other evidence. Leave one blank to keep it open.'));
+    // Said once for the whole panel rather than under every question: a run
+    // stored before suggestions existed has none anywhere, and the free-text
+    // boxes below still work exactly as they always did.
+    if (!anyOffered) {
+      qCard.append(el('div', { class: 'muted small', style: 'margin-bottom:12px' },
+        'No suggested answers came with these questions — this version predates them, or the '
+        + 'analyst offered none — so each one is answered in your own words.'));
     }
+    for (const [index, q] of questions.entries()) qCard.append(questionBlock(q, index));
   }
   root.append(qCard);
+
+  function questionBlock(q, index) {
+    const options = offered(q);
+    const headingId = `refine-q-${index}`;
+    const own = el('textarea', {
+      placeholder: 'Yes — decided at the steering group on 12 April, in scope for phase 1.',
+      rows: '2',
+    });
+    // Keyed by the question text, not its position: a refinement can reorder
+    // or resolve questions, and an index-keyed draft would then reappear
+    // under the wrong one. The draft stores the answer text itself, as it did
+    // before there were options, so drafts saved by an older page still load.
+    const saved = draft.answers?.[q.question] ?? '';
+    const heading = el('div', { style: 'display:flex;gap:8px;align-items:baseline;margin-bottom:4px' },
+      q.blocking ? el('span', { class: 'pill err' }, 'blocking') : el('span', { class: 'pill' }, 'open'),
+      el('b', { id: headingId }, q.question));
+    const why = q.why_it_matters
+      ? el('div', { class: 'muted small', style: 'margin-bottom:5px' }, q.why_it_matters) : null;
+
+    if (!options.length) {
+      own.value = saved;
+      answers.set(index, {
+        question: q.question, fields: [own], value: () => own.value, reset: () => { own.value = ''; },
+      });
+      return el('div', { style: 'margin-bottom:14px' }, heading, why,
+        // Only when its neighbours have options; otherwise the panel already said so.
+        anyOffered
+          ? el('div', { class: 'muted small', style: 'margin-bottom:5px' },
+            'No suggested answers came with this question — write your own.')
+          : null,
+        own);
+    }
+
+    const radios = [];
+    const choice = (value, extraClass, ...body) => {
+      const radio = el('input', { type: 'radio', name: `${run.id}-${headingId}`, value });
+      radios.push(radio);
+      return el('label', { class: `choice ${extraClass}`.trim() }, radio, el('span', {}, ...body));
+    };
+    const group = el('div', { class: 'choices', role: 'radiogroup', 'aria-labelledby': headingId },
+      ...options.map((option, i) => choice(`s${i}`, '',
+        option.answer,
+        option.rationale ? el('span', { class: 'muted small choice-note' }, option.rationale) : null,
+        citations(option.source_refs))),
+      choice('own', 'aside', 'Write my own answer'),
+      choice('open', 'aside', 'Leave open for now'));
+
+    const picked = () => radios.find((r) => r.checked)?.value ?? 'open';
+    const sync = () => { own.hidden = picked() !== 'own'; };
+    // Restore: the saved text selects the option it matches, anything else
+    // is the person's own words, and nothing at all leaves the question open.
+    const match = options.findIndex((o) => normalise(o.answer) === normalise(saved));
+    const restored = !saved.trim() ? 'open' : match >= 0 ? `s${match}` : 'own';
+    radios.find((r) => r.value === restored).checked = true;
+    if (restored === 'own') own.value = saved;
+    sync();
+    for (const radio of radios) {
+      radio.addEventListener('change', () => {
+        sync();
+        if (picked() === 'own') own.focus();
+      });
+    }
+
+    answers.set(index, {
+      question: q.question,
+      fields: [...radios, own],
+      value: () => {
+        const at = picked();
+        if (at === 'open') return '';
+        if (at === 'own') return own.value;
+        return options[Number(at.slice(1))].answer;
+      },
+      reset: () => {
+        radios.find((r) => r.value === 'open').checked = true;
+        own.value = '';
+        sync();
+      },
+    });
+    return el('div', { style: 'margin-bottom:14px' }, heading, why, group, own);
+  }
+
+  // What put an option on the table, by source title and location, with the
+  // quote on hover - enough to go and check it before choosing.
+  function citations(refs) {
+    if (!refs?.length) return null;
+    return el('span', { class: 'muted small choice-note' }, 'Points at: ',
+      ...refs.flatMap((ref, i) => [
+        i ? ', ' : null,
+        el('span', { title: ref.quote ?? '' },
+          [sourceTitles.get(ref.source_id) ?? ref.source_id, ref.locator].filter(Boolean).join(' · ')),
+      ]));
+  }
 
   // -- recorded conflicts, as context -----------------------------------
   if (conflicts.length) {
@@ -116,8 +212,8 @@ export function refineTab(run, onStarted) {
 
   function collect() {
     const byQuestion = {};
-    for (const { question, input } of answers.values()) {
-      if (input.value.trim()) byQuestion[question] = input.value;
+    for (const answer of answers.values()) {
+      if (answer.value().trim()) byQuestion[answer.question] = answer.value();
     }
     return {
       answers: byQuestion,
@@ -151,7 +247,7 @@ export function refineTab(run, onStarted) {
   // you click another tab, and therefore the case that started all this.
   const autosave = () => { clearTimeout(pending); pending = setTimeout(flush, 400); };
   for (const field of [notes, uris, instructions, template, rounds,
-                       ...[...answers.values()].map((a) => a.input)]) {
+                       ...[...answers.values()].flatMap((a) => a.fields)]) {
     field.addEventListener('input', autosave);
     field.addEventListener('blur', flush);
   }
@@ -183,8 +279,8 @@ export function refineTab(run, onStarted) {
 
   submit.addEventListener('click', async () => {
     const given = [...answers.values()]
-      .filter((a) => a.input.value.trim())
-      .map((a) => ({ question: a.question, answer: a.input.value.trim() }));
+      .filter((a) => a.value().trim())
+      .map((a) => ({ question: a.question, answer: a.value().trim() }));
 
     if (!given.length && !lines(notes).length && !lines(uris).length && !files.length) {
       toast('Answer a question, add a note, or attach something.', 'err');
@@ -222,7 +318,7 @@ export function refineTab(run, onStarted) {
     onClick: () => {
       if (!confirm('Discard everything typed here?')) return;
       drafts.discard(run.id);
-      for (const { input } of answers.values()) input.value = '';
+      for (const answer of answers.values()) answer.reset();
       notes.value = ''; uris.value = ''; instructions.value = '';
       clear(status);
       toast('Draft discarded');

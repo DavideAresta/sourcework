@@ -147,6 +147,29 @@ class RefineRun(BaseModel):
     llm: LLMOverrides | None = None
 
 
+def _normalised(text: str) -> str:
+    return " ".join(str(text).split()).casefold()
+
+
+def _offered_answers(prd: dict[str, Any]) -> dict[str, set[str]]:
+    """Each open question of a stored PRD, mapped to the answers it suggested.
+
+    Keyed by normalised text on both sides, because that is what the Refine
+    panel posts back. A run stored before suggestions existed maps every
+    question to nothing, so all its answers count as the requester's own words.
+    """
+    questions = ((prd.get("requirements") or {}).get("open_questions")) or []
+    return {
+        _normalised(q.get("question", "")): {
+            _normalised(s.get("answer", ""))
+            for s in q.get("suggested_answers") or []
+            if isinstance(s, dict)
+        }
+        for q in questions
+        if isinstance(q, dict)
+    }
+
+
 _OPEN_PATHS = frozenset({"/healthz", "/", "/favicon.ico"})
 """Reachable without a principal.
 
@@ -754,20 +777,35 @@ def build_app(
 
         child_id = run_id_factory()
         inputs: list[InputRef] = []
+        prd = parent.result.get("prd") or {}
+        offered = _offered_answers(prd)
 
         for answer in spec.answers:
             if not answer.answer.strip():
                 continue
+            # Worked out here from what the parent actually offered, not taken
+            # from a client flag: any caller of this endpoint gets the same
+            # record, and nobody can label their own words as the analyst's.
+            picked = _normalised(answer.answer) in offered.get(_normalised(answer.question), set())
             # Phrased as a self-contained statement: the extractor sees this
             # text alone, so "yes, in scope" without its question is useless.
             inputs.append(InputRef(
                 uri="inline:answer",
-                title="Answer to an open question",
+                # The title is what the PRD's source list shows, so a decision
+                # made by clicking a suggested option says so where a reader
+                # checks a citation - the requester chose it; no source said it.
+                title=(
+                    "Answer to an open question (suggested option chosen)"
+                    if picked else "Answer to an open question"
+                ),
                 text=(
                     f"Answer to the open question “{answer.question.strip()}”: "
                     f"{answer.answer.strip()}"
                 ),
-                notes="Decision supplied by the requester while reviewing the previous version.",
+                notes=(
+                    "Decision supplied by the requester while reviewing the previous version"
+                    + (", chosen from the answers the analyst suggested." if picked else ".")
+                ),
             ))
         for note in spec.notes:
             if note.strip():
@@ -781,7 +819,6 @@ def build_app(
         if not inputs:
             raise HTTPException(400, "Nothing to add: answer a question, add a note, or attach a file.")
 
-        prd = parent.result.get("prd") or {}
         prd_request = PRDRequest(
             title=spec.title or parent.title,
             inputs=inputs,

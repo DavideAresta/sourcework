@@ -160,9 +160,12 @@ them. On the command line the same thing is `--resume`.
 
 A finished run has nothing to resume — that one wants **Refine**. A PRD ends by
 telling you what it could not determine, and the Refine tab is where you answer
-it: open questions get an answer box each, and your answer becomes a new source,
-so the requirement it justifies can *cite* it like any other evidence. New
-requirements, decisions and follow-up documents go in the same way.
+it: each open question comes with a few suggested answers you can pick with one
+click, or you write your own. Whichever you choose becomes a new source
+attributed to you, so the requirement it justifies can *cite* it like any other
+evidence. The suggestions are options for you to decide, not findings, and the
+source records when an answer was a picked suggestion. New requirements,
+decisions and follow-up documents go in the same way.
 
 Refining produces a **new run**, not an edit, and the old PRD stays exactly as
 it was. Three things it gets right: `REQ-` ids survive rewording, because the id

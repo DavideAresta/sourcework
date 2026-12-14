@@ -22,6 +22,14 @@ Method:
    Prefer more recent evidence but say that you did.
 8. Anything material that the evidence leaves undetermined becomes an open
    question. Mark it blocking if the team cannot build without the answer.
+   Give each question two to four `suggested_answers`: the distinct choices
+   the requester is most likely deciding between, each a short statement that
+   would settle the question if picked. These are options for the requester to
+   decide, not findings - never word one as what a source says. Where evidence
+   points at an option (two sources giving different figures, a scope stated
+   once), cite it in that option's `evidence_ids`. Do not make up names, dates
+   or numbers to fill an option; where the answer is something only the
+   requester knows, give no suggestions rather than guesses.
 9. Build a glossary for domain terms that appear without definition.
 
 Do not pad. A short, well-sourced set beats a long speculative one.

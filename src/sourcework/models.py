@@ -171,12 +171,38 @@ class Conflict(BaseModel):
     resolution_hint: str | None = None
 
 
+class SuggestedAnswer(BaseModel):
+    """One candidate answer to an open question, offered for the requester to pick.
+
+    An option, never a finding. The question exists because the sources left
+    something undetermined, so no source said any of these - and an answer only
+    re-enters the pipeline as a new source attributed to the requester who
+    chose it (see the UI's refine endpoint). A suggestion nobody picks never
+    becomes evidence at all.
+
+    ``source_refs`` say what put the option on the table ("the SoW's figure"),
+    so the person deciding can check it. They are validated against the real
+    evidence ids like every other citation, and they do not travel with a picked
+    answer: what that answer is evidence *of* is the requester's decision.
+    """
+
+    answer: str
+    rationale: str | None = None
+    source_refs: list[SourceRef] = Field(default_factory=list)
+
+
 class OpenQuestion(BaseModel):
     id: str = Field(default_factory=lambda: new_id("q"))
     question: str
     why_it_matters: str | None = None
     blocking: bool = False
     source_refs: list[SourceRef] = Field(default_factory=list)
+    suggested_answers: list[SuggestedAnswer] = Field(default_factory=list)
+    """A few answers the requester can pick with one click when refining.
+
+    Empty on runs stored before suggestions existed, and on a question whose
+    answer no short list could cover ("who owns this budget?"). Both are
+    answered in free text; neither is an error in the PRD itself."""
 
 
 class RequirementSet(BaseModel):

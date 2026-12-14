@@ -511,6 +511,20 @@ self-contained statement (the extractor sees the text alone, so "yes, in scope"
 without its question is evidence of nothing). It becomes evidence, and the
 requirement it settles cites it.
 
+The analyst offers each open question two to four `suggested_answers` for the
+Refine panel's one-click choices. They are **labelled options, not findings**,
+because of how an answer flows back: a picked suggestion re-enters as that same
+inline source, attributed to the requester who chose it, never as something the
+original sources said, and a suggestion nobody picks never becomes evidence at
+all. The refine endpoint checks each answer against what the parent run offered
+and titles the source *suggested option chosen* when it matches, so the
+source list separates a person's own words from a choice among the model's.
+A suggestion may still cite the evidence that put it on the table, to help the
+person decide; those citations are validated like a requirement's (invented or
+unlocatable ids dropped) and do not travel with the answer. On a sliced run the
+merge pass names the slice questions it keeps (`keys`), and their suggestions
+and citations are carried over in code rather than re-typed by the model.
+
 ### 4.2 Resuming, not restarting
 
 A run is minutes of model calls arranged as a chain, and every artifact along

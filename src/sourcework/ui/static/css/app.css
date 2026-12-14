@@ -811,6 +811,39 @@ aside .side-title::after { content: ''; }
   border-top: 1px solid var(--line);
 }
 
+/* -- Refine: suggested answers -------------------------------------------- */
+
+/* Whole rows are the click target, not the 13px radio inside them: picking an
+   answer is the one-click path this list exists for. The two closing rows
+   ("write my own", "leave open") are quieter, so the suggestions read as the
+   choices and they read as the ways out. */
+.choices { display: grid; gap: var(--sp-1); margin-bottom: var(--sp-2); }
+.choice {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  margin: 0;
+  padding: 7px 10px;
+  font-size: inherit;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  cursor: pointer;
+}
+.choice input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.choice:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.choice:has(input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) var(--tint-1), var(--panel));
+}
+.choice:has(input:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+.choice.aside { color: var(--ink-2); padding-top: 5px; padding-bottom: 5px; }
+.choice-note { display: block; margin-top: 2px; }
+
 /* `.row` wraps, and on a phone the sentence about what carries forward wraps to
    three lines of pinned chrome over the questions being answered. It is context
    for the button, not part of pressing it, so the narrow layout drops it and
