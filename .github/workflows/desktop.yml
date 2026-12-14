@@ -73,7 +73,12 @@ jobs:
 
       - name: Tauri CLI
         # The Rust crate, not the npm package: this front end has no build step
-        # and nothing here needs the JavaScript bindings.
+        # and nothing here needs the JavaScript bindings. Unpinned within 2.x on
+        # purpose, so the bundler keeps pace with the `tauri` crate the lockfile
+        # moves. The one bundler internal the release leans on - where it leaves
+        # the AppImage packer, which tauri-cli 2.13.0 moved and so cost the
+        # release of 2026-12-11 - is looked up across every known layout by
+        # repack_appimage.py, which fails naming each place it tried.
         run: cargo install tauri-cli --version "^2" --locked
 
       - name: Build the shell and its bundles
